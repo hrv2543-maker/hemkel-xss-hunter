@@ -81,7 +81,15 @@
   // Payload auto-inject: bukan alert (memblokir), tapi set document.title
   // ke token unik — title berubah = JS benar-benar eksekusi di Chromium.
   function markerPayloads(token) {
-    const set = "document.title='" + token + "'";
+    // Token DIPECAH via concatenation: payload tidak pernah mengandung
+    // token utuh. Ini kritis — halaman yang memantulkan input ke <title>
+    // sebagai teks (mis. search engine: title = query) akan memuat teks
+    // payload, dan token utuh di dalamnya terbaca seolah eksekusi JS.
+    // Dengan pecahan, title hanya menjadi token utuh bila JS benar-benar
+    // menjalankan concatenation-nya.
+    const half = Math.ceil(token.length / 2);
+    const set = "document.title='" + token.slice(0, half) + "'+'" +
+      token.slice(half) + "'";
     // img onerror sebagai payload utama: terbukti terpicu juga saat
     // disisipkan via innerHTML setelah load (input handler SPA), di mana
     // svg onload hasil innerHTML pasca-load tidak selalu fire di Chromium.
@@ -215,6 +223,24 @@
     return jobs.slice(0, 56);
   }
 
+  // Ganti token job dengan token unik per job. Payload harus dibangun
+  // ulang dari markerPayloads (token di dalamnya terpecah, jadi replace
+  // string token utuh tidak akan pernah kena), URL injeksi dibangun ulang
+  // untuk kind hash/query/link; form/orphan URL-nya halaman itu sendiri.
+  function retokenizeJob(job, newToken) {
+    const fresh = markerPayloads(newToken)
+      .find((p) => p.name === job.payloadName);
+    if (!fresh) return { ...job };
+    const out = { ...job, payload: fresh.payload };
+    if (job.kind === "hash") {
+      out.url = buildInjectUrl(job.url, { kind: "hash" }, fresh.payload);
+    } else if (job.kind === "query" || job.kind === "link") {
+      out.url = buildInjectUrl(job.url,
+        { kind: "query", param: job.param }, fresh.payload);
+    }
+    return out;
+  }
+
   function verdictKind(verdict) {
     if (["EXECUTION-CONFIRMED", "BLIND-CONFIRMED"].includes(verdict)) return "exec";
     if (["DOM-INDICATION", "BLIND-SENT"].includes(verdict)) return "dom";
@@ -223,5 +249,6 @@
 
   return { normalizeOmnibox, isScannableUrl, sanitizePostBody, hostOf,
            verdictKind, markerPayloads, buildInjectUrl, planInjectJobs,
+           retokenizeJob,
            SEARCH_ENGINES };
 });
