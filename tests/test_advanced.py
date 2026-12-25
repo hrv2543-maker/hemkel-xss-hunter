@@ -405,6 +405,21 @@ class TestGuiAdvanced(LabMixin, unittest.TestCase):
         code, _ = http_req(f"{self.gui_base}/preview?ticket=ngawur")
         self.assertEqual(code, 401)
 
+    def test_gui_post_data_capture_scan(self):
+        # jalur Electron: POST form tertangkap -> scan ulang sebagai POST
+        job, status, raw = self.run_gui_scan({
+            "urls": [self.base + "/comment-post"], "depth": 0,
+            "max_pages": 5, "max_requests": 500, "delay": 0,
+            "post_data": "name=halo"})
+        self.assertEqual(status["state"], "done", status)
+        self.assertTrue(any(f["param"] == "name" and f["method"] == "POST"
+                            for f in status["findings"]))
+        code, body = http_req(self.gui_base + "/api/scan", "POST",
+                              {"urls": [self.base + "/login"],
+                               "post_data": "username=a&password=rahasia"},
+                              self.auth)
+        self.assertEqual(code, 400, body)
+
     def test_gui_page_has_advanced_settings(self):
         code, body = http_req(f"{self.gui_base}/?token={self.TOKEN}")
         self.assertEqual(code, 200)
