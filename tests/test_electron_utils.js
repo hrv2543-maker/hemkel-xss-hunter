@@ -39,7 +39,20 @@ assert.strictEqual(U.verdictKind("REFLECTION-CONFIRMED"), "refl");
 
 // auto-inject: payload marker + perencanaan job dari inventory DOM
 const payloads = U.markerPayloads("HEMKELXSSABC123");
-assert.ok(payloads[0].payload.includes("document.title='HEMKELXSSABC123'"));
+// regresi false positive Kagi: query dipantulkan ke <title> sebagai teks,
+// jadi payload TIDAK boleh mengandung token utuh di mana pun
+for (const p of payloads) {
+  assert.ok(!p.payload.includes("HEMKELXSSABC123"),
+    "payload " + p.name + " mengandung token utuh: " + p.payload);
+  assert.ok(!p.payload.includes("HEMKELXSSABC123".slice(0, 12)) ||
+            p.payload.includes("'+'"),
+    "payload " + p.name + " harus memecah token via concatenation");
+}
+// simulasi title hasil pantulan teks payload != token; hasil eksekusi = token
+const reflectedTitle = payloads[0].payload + " - Search";
+assert.ok(!reflectedTitle.includes("HEMKELXSSABC123"));
+const setExpr = payloads[0].payload.match(/document\.title=(.+?)"/)[1];
+assert.strictEqual(eval(setExpr), "HEMKELXSSABC123");
 assert.ok(payloads[0].alertPayload.includes("alert('HEMKEL-XSS')"));
 assert.strictEqual(
   U.buildInjectUrl("https://a.example/p?q=1#x", { kind: "hash" }, "<svg>"),
@@ -83,5 +96,19 @@ assert.ok(jobs.every((j) => !j.payload.includes("alert(")),
   "payload marker tidak boleh alert (memblokir)");
 assert.ok(jobs.filter((j) => j.pocUrl)
   .every((j) => decodeURIComponent(j.pocUrl).includes("alert(")));
+
+// retokenize per job: payload+URL dibangun ulang dengan token baru terpecah
+for (const job of jobs) {
+  const re = U.retokenizeJob(job, "HEMKELXSSZZZ999J7");
+  assert.ok(!re.payload.includes("HEMKELXSSZZZ999J7"),
+    "retokenized payload mengandung token utuh");
+  const expr = re.payload.match(/document\.title=(.+?)(?:"|;|\})/);
+  if (expr) assert.strictEqual(eval(expr[1]), "HEMKELXSSZZZ999J7",
+    "eksekusi payload retokenized harus menghasilkan token job");
+  if (job.kind === "query" || job.kind === "link" || job.kind === "hash") {
+    assert.ok(!decodeURIComponent(re.url).includes("HEMKELXSSABC123"),
+      "URL retokenized masih mengandung token lama");
+  }
+}
 
 console.log("electron utils: semua assert PASS");
