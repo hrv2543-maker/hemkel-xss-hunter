@@ -1,4 +1,4 @@
-# HEMKEL XSS Hunter v2.1
+# HEMKEL XSS Hunter v2.2
 
 Scanner XSS context-aware + GUI ala [XSSTRON](https://github.com/RenwaX23/XSSTRON),
 dibangun ulang tanpa Electron usang. Python **stdlib-only**: jalan di
@@ -76,7 +76,28 @@ verifikasi browser opsional).
 | `DOM-INDICATION` | Source×sink statis + confidence; buktikan manual |
 | Observasi | Ter-encode/terfilter/endpoint 404 — bukan finding |
 
-## GUI
+## GUI full browser (Electron, ala XSSTRON)
+
+Browser Chromium sungguhan — bukan iframe/preview: tab, omnibox +
+pencarian, back/forward/reload, bookmark, history, find-in-page, zoom,
+DevTools, User-Agent switcher, proxy (Burp/mitmproxy), sesi cookie/storage
+normal terpisah dari Chrome utama. Auto-scan jalan setiap navigasi dan
+setiap POST form yang tertangkap saat browsing (field password/token
+otomatis dibuang, tidak dicatat). Temuan live di sidebar
+Findings/Mass/Settings/History/Log, PoC dibuka di window baru, notifikasi
+desktop saat finding terkonfirmasi. Backend scanner Python dijalankan
+otomatis oleh Electron.
+
+```bash
+cd electron
+npm install   # sekali saja, unduh Electron
+npm start
+```
+
+Syarat: Node.js + Python 3.10+ di PATH (atau env `HEMKEL_PYTHON`).
+Di Windows pakai `py`/`python` otomatis terdeteksi.
+
+## GUI web lokal (tanpa Electron)
 
 ```bash
 python3 lab/vulnerable_lab.py 8765   # terminal 1 (login lab: admin/labpass)
@@ -189,7 +210,9 @@ terpasang, restart GUI/CLI. HTTPS wajib (http hanya localhost untuk tes).
 ## Tes
 
 ```bash
-python3 -m unittest discover -s tests -v   # 39 tes
+python3 -m unittest discover -s tests -v   # 40 tes Python
+node tests/test_electron_utils.js          # util GUI Electron
+cd electron && npm run check               # sintaks main/preload/renderer
 ```
 
 Lab (`lab/vulnerable_lab.py`, login `admin/labpass`) menyediakan permukaan

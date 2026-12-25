@@ -35,7 +35,7 @@ import updater
 ROOT = Path(__file__).resolve().parent
 INCLUDE_ROOT = ["xss_hunter.py", "gui.py", "updater.py", "make_release.py",
                 "README.md"]
-INCLUDE_DIRS = ["lab", "tests", "sample-report"]
+INCLUDE_DIRS = ["lab", "tests", "sample-report", "electron"]
 
 
 def build_zip(root: Path, out_zip: Path) -> list[str]:

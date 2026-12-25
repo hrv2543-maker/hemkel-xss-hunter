@@ -40,7 +40,7 @@ ROOT = Path(__file__).resolve().parent
 CONFIG_NAME = "update_config.json"
 ALLOWED_ROOT_FILES = {"xss_hunter.py", "gui.py", "updater.py",
                       "make_release.py", "README.md"}
-ALLOWED_DIRS = {"lab", "tests", "sample-report"}
+ALLOWED_DIRS = {"lab", "tests", "sample-report", "electron"}
 ALLOWED_EXT = {".py", ".md", ".json", ".txt"}
 MAX_MANIFEST = 65_536
 MAX_ZIP = 20_000_000
@@ -171,8 +171,13 @@ def version_tuple(v: str) -> tuple:
     return tuple(parts) or (0,)
 
 
+DEFAULT_UPDATE_URL = ("https://github.com/hrv2543-maker/hemkel-xss-hunter/"
+                      "releases/latest/download/update.json")
+
+
 def load_config(root: Path = ROOT) -> dict:
-    cfg = {"update_url": "", "auto_check": True, "auto_apply": False}
+    cfg = {"update_url": DEFAULT_UPDATE_URL, "auto_check": True,
+           "auto_apply": False}
     try:
         data = json.loads((root / CONFIG_NAME).read_text(encoding="utf-8"))
         if isinstance(data, dict):

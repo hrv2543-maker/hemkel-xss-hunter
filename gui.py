@@ -132,6 +132,14 @@ def start_job(payload: dict) -> tuple[int, dict]:
             any(not isinstance(h, str) or
                 not re.fullmatch(r"[A-Za-z0-9-]{1,64}", h) for h in header_names):
         return 400, {"error": "nama header tidak valid"}
+    post_data = payload.get("post_data") or ""
+    if not isinstance(post_data, str) or len(post_data) > 8192 \
+            or "\r" in post_data or "\n" in post_data:
+        return 400, {"error": "post_data tidak valid"}
+    # jangan pernah scan ulang body yang mengandung field sensitif
+    if re.search(r"(^|&)[^=&]*(password|passwd|pwd|otp|csrf|xsrf|token|secret)"
+                 r"[^=&]*=", post_data, re.I):
+        return 400, {"error": "post_data mengandung field sensitif — ditolak"}
 
     with LOCK:
         if any(j["state"] == "running" for j in JOBS.values()):
@@ -158,7 +166,7 @@ def start_job(payload: dict) -> tuple[int, dict]:
                 insecure=bool(payload.get("insecure")),
                 cancel_event=job["cancel"])
             args = argparse.Namespace(
-                param=None, data=None,
+                param=None, data=post_data or None,
                 depth=_clamp(payload.get("depth"), 0, 5, 1),
                 max_pages=_clamp(payload.get("max_pages"), 1, 200, 20),
                 no_crawl=bool(payload.get("no_crawl")),
@@ -721,7 +729,7 @@ padding:.45rem 0;word-break:break-all}
         mis. GitHub Releases; kosong = update nonaktif). Rilis wajib
         bertanda tangan Ed25519 + SHA-256 cocok, selain itu ditolak.</label>
         <input id="setUpdateUrl"
-          placeholder="https://github.com/USER/REPO/releases/latest/download/update.json"></div>
+          placeholder="https://github.com/hrv2543-maker/hemkel-xss-hunter/releases/latest/download/update.json"></div>
       <label class="chk"><input type="checkbox" id="setAutoCheck" checked>
         cek update otomatis saat GUI dibuka</label><br>
       <label class="chk"><input type="checkbox" id="setAutoApply">
