@@ -37,7 +37,7 @@ from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "2.3.2"
+VERSION = "2.4.0"
 MAX_BODY = 2_000_000
 DANGEROUS_PATH = re.compile(r"(logout|signout|sign-out|delete|remove|destroy|drop)", re.I)
 PROBE_CHARS = "'\"<>`=();{}/-:$ \n"
@@ -154,6 +154,22 @@ class Form:
     fields: dict  # name -> (type, value)
 
 
+COMMON_HIDDEN_PARAMS = ["q", "query", "search", "keyword", "term", "input",
+    "name", "title", "message", "comment", "redirect", "url", "next",
+    "return", "callback", "lang", "theme", "debug", "test", "ref",
+    "source", "file", "path", "template", "view", "sort", "filter",
+    "category", "tag", "page", "id", "type", "mode", "action", "format",
+    "data", "value", "author", "email", "username", "content"]
+_Q = "[\"'\\x60]"
+MINED_PARAM_RE = re.compile(
+    r"(?:searchParams|URLSearchParams|params|query)\s*(?:\.get\(|\[)\s*"
+    + _Q + r"([A-Za-z0-9_.-]{1,40})" + _Q
+    + r"|(?:getParameter|getQueryParam|getParam|param)\s*\(\s*"
+    + _Q + r"([A-Za-z0-9_.-]{1,40})" + _Q)
+SCRIPT_URL_RE = re.compile(
+    _Q + r"(https?://[^\"'\x60\s]+|/[^\"'\x60\s]*\?[^\"'\x60\s]+)" + _Q)
+
+
 class PageParser(HTMLParser):
     def __init__(self, base_url: str):
         super().__init__(convert_charrefs=True)
@@ -163,13 +179,37 @@ class PageParser(HTMLParser):
         self.orphan_inputs: list[tuple[str, str]] = []  # (name/id, type)
         self.scripts: list[str] = []       # inline script bodies
         self.script_srcs: list[str] = []
+        self.param_urls: list[str] = []    # URL berparameter non-navigasi
         self._form: Form | None = None
         self._in_script = False
         self._script_buf: list[str] = []
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
-        if tag == "a" and a.get("href"):
+        # deep crawl: iframe/frame/embed/object/meta-refresh/data-*/
+        # formaction adalah permukaan navigasi+parameter yang sering luput
+        # (target XSS game hidup di iframe /level1/frame?query=1)
+        for attr in ("src", "data", "formaction"):
+            if tag in ("iframe", "frame", "embed", "object", "button",
+                       "input") and a.get(attr):
+                self.links.append(urllib.parse.urljoin(self.base_url, a[attr]))
+        if tag in ("img", "script", "link") :
+            for attr in ("src", "href"):
+                if a.get(attr) and "?" in a[attr]:
+                    self.param_urls.append(
+                        urllib.parse.urljoin(self.base_url, a[attr]))
+        if tag == "meta" and a.get("content"):
+            m = re.search(r"url\s*=\s*([^;]+)", a["content"], re.I)
+            if m:
+                self.links.append(urllib.parse.urljoin(
+                    self.base_url, m.group(1).strip(" \"'")))
+            elif a["content"].startswith(("http://", "https://")):
+                self.param_urls.append(a["content"])
+        for name, value in a.items():
+            if name.startswith("data-") and value and "?" in value \
+                    and len(value) < 500:
+                self.links.append(urllib.parse.urljoin(self.base_url, value))
+        if tag in ("a", "area") and a.get("href"):
             self.links.append(urllib.parse.urljoin(self.base_url, a["href"]))
         elif tag == "form":
             action = urllib.parse.urljoin(self.base_url, a.get("action") or self.base_url)
@@ -759,6 +799,7 @@ class Target:
     base_params: dict        # other params/fields with default values
     page_url: str            # where it was found (for stored check)
     kind: str = "form"       # form | json | header
+    origin: str = "explicit"  # explicit | hidden (wordlist/mining)
     json_template: object = None
     json_path: tuple = ()
 
@@ -918,7 +959,7 @@ class Scanner:
                     self.add_target(Target("POST", form.action, name, base, url))
         for name, itype in parser.orphan_inputs:
             if itype in ("password", "file", "submit", "button", "checkbox",
-                         "radio", "image", "reset", "hidden"):
+                         "radio", "image", "reset"):
                 continue
             if CSRF_FIELD.search(name):
                 continue
@@ -927,8 +968,61 @@ class Scanner:
             self.add_target(Target("GET", full, name, {}, url))
         return parser
 
+    def collect_hidden_params(self, url: str, mined: list[str]):
+        """Parameter yang tidak ditautkan: hasil mining JS + wordlist umum.
+        Probe canary di test_target menyaring yang tidak direfleksikan."""
+        if not getattr(self.args, "deep", True):
+            return
+        existing = set(dict(urllib.parse.parse_qsl(
+            urllib.parse.urlparse(url).query, keep_blank_values=True)))
+        names = [n for n in dict.fromkeys(mined)
+                 if n not in existing and not CSRF_FIELD.search(n)][:12]
+        names += [n for n in COMMON_HIDDEN_PARAMS
+                  if n not in existing and n not in names][:24]
+        base_url = url.split("#")[0]
+        sep = "&" if "?" in base_url else "?"
+        for name in names:
+            if getattr(self, "_hidden_targets", 0) >= 160:
+                return
+            self._hidden_targets = getattr(self, "_hidden_targets", 0) + 1
+            full = base_url + sep + urllib.parse.urlencode({name: "test"})
+            self.add_target(Target("GET", full, name, {}, url,
+                                   origin="hidden"))
+
+    def discover_robots_sitemap(self, seeds: list[str], queue: list):
+        if not getattr(self.args, "deep", True) or self.args.no_crawl:
+            return
+        origins = []
+        for s in seeds:
+            p = urllib.parse.urlparse(s)
+            origin = f"{p.scheme}://{p.netloc}"
+            if origin not in origins:
+                origins.append(origin)
+        for origin in origins[:3]:
+            sitemaps = [origin + "/sitemap.xml"]
+            resp = self.client.request("GET", origin + "/robots.txt")
+            if resp.status == 200 and resp.body:
+                for line in resp.body.splitlines():
+                    m = re.match(r"\s*(?:Disallow|Allow)\s*:\s*(/\S*)",
+                                 line, re.I)
+                    if m and "*" not in m.group(1):
+                        queue.append((origin + m.group(1), 1))
+                    m = re.match(r"\s*Sitemap\s*:\s*(\S+)", line, re.I)
+                    if m:
+                        sitemaps.append(m.group(1))
+            for sm in sitemaps[:3]:
+                if not self.client.in_scope(sm):
+                    continue
+                resp = self.client.request("GET", sm)
+                if resp.status == 200 and resp.body:
+                    for loc in re.findall(r"<loc>\s*([^<\s]+)\s*</loc>",
+                                          resp.body)[:40]:
+                        if self.client.in_scope(loc):
+                            queue.append((loc, 1))
+
     def crawl(self, seeds: list[str]):
         queue = [(s, 0) for s in seeds]
+        self.discover_robots_sitemap(seeds, queue)
         seen: set[str] = set()
         while queue and len(self.pages) < self.args.max_pages and not self.client.cancelled:
             url, depth = queue.pop(0)
@@ -946,6 +1040,22 @@ class Scanner:
             self.pages[norm] = resp.body
             self.collect_from_url(norm)
             parser = self.collect_from_page(norm, resp.body)
+            for purl in parser.param_urls:
+                if self.client.in_scope(purl):
+                    self.collect_from_url(purl)
+            mined: list[str] = []
+            for script in parser.scripts:
+                for m in MINED_PARAM_RE.finditer(script):
+                    mined.append(m.group(1) or m.group(2))
+                for m in SCRIPT_URL_RE.finditer(script):
+                    full = urllib.parse.urljoin(
+                        norm, m.group(1).replace("\\u0026", "&"))
+                    if self.client.in_scope(full):
+                        self.collect_from_url(full)
+                        if depth < self.args.depth and not self.args.no_crawl \
+                                and full.split("#")[0] not in seen:
+                            queue.append((full.split("#")[0], depth + 1))
+            self.collect_hidden_params(norm, mined)
             self.findings += dom_indications(norm, parser.scripts, resp.body)
             for ep in discover_api_endpoints(parser.scripts):
                 full = urllib.parse.urljoin(norm, ep)
@@ -1000,6 +1110,20 @@ class Scanner:
     def _record_finding(self, t, payload, interaction, technique, context,
                         attr, survived, resp, poc_url, token, encoding,
                         reflected_kind):
+        # dedupe sink yang sama: hidden-parameter wordlist bisa menemukan
+        # refleksi yang sama lewat nama parameter lain (server membaca
+        # beberapa alias) — satu finding per method+path+konteks cukup,
+        # parameter eksplisit diuji lebih dulu sehingga yang dipertahankan
+        path = urllib.parse.urlparse(poc_url).path
+        ctx = context + (f"[{attr}]" if attr else "")
+        for old in self.findings:
+            if t.origin == "hidden" \
+                    and old.get("verdict") == "REFLECTION-CONFIRMED" \
+                    and old.get("method") == t.method \
+                    and urllib.parse.urlparse(old.get("url", "")).path == path \
+                    and old.get("context", "").split(" via ")[0] == ctx \
+                    and old.get("param") != t.param:
+                return None
         stored = False
         if t.method in ("POST", "PUT", "PATCH"):
             for check_url in {t.page_url, t.url}:
@@ -1645,6 +1769,9 @@ def main(argv=None) -> int:
     ap.add_argument("--data", help='POST data manual, mis. "q=test&page=1"')
     ap.add_argument("--param", help="hanya uji parameter ini")
     ap.add_argument("--no-crawl", action="store_true", help="jangan ikuti link")
+    ap.add_argument("--no-deep", dest="deep", action="store_false",
+                    help="matikan deep crawl (iframe/data-*/script mining/"
+                         "hidden parameter/robots/sitemap); default deep ON")
     ap.add_argument("--browser", action="store_true",
                     help="verifikasi eksekusi via headless Chromium (Playwright)")
     ap.add_argument("--insecure", action="store_true", help="abaikan verifikasi TLS (lab)")

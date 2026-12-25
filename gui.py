@@ -170,6 +170,7 @@ def start_job(payload: dict) -> tuple[int, dict]:
                 depth=_clamp(payload.get("depth"), 0, 5, 1),
                 max_pages=_clamp(payload.get("max_pages"), 1, 200, 20),
                 no_crawl=bool(payload.get("no_crawl")),
+                deep=payload.get("deep", True) is not False,
                 waf_bypass=bool(payload.get("waf_bypass")),
                 polyglot=bool(payload.get("polyglot")),
                 custom_payloads=[c for c in custom if c.strip()],

@@ -1,4 +1,4 @@
-# HEMKEL XSS Hunter v2.3.2
+# HEMKEL XSS Hunter v2.4.0
 
 Scanner XSS context-aware + GUI ala [XSSTRON](https://github.com/RenwaX23/XSSTRON),
 dibangun ulang tanpa Electron usang. Python **stdlib-only**: jalan di
@@ -232,3 +232,33 @@ double-decode, JSON API, login+dashboard, header echo, blind comment +
 admin log, DOM postMessage/jQuery/storage, plus kontrol aman
 (`/safe`, `/attr-safe`, `/api/safe`, `/dom-safe`) yang harus **tidak**
 jadi finding terkonfirmasi — termasuk di mode agresif penuh.
+
+
+## Deep crawl + deep auto-inject (v2.4.0)
+
+Membuka satu halaman saja cukup — permukaan di dalam halaman ikut diburu
+tanpa paste URL manual (kasus xss-game level1: target hidup di iframe
+`/level1/frame?query=1`):
+
+- **Iframe/frame**: src berparameter di-inject langsung; dokumen
+  same-origin direkursi (form/input di dalam frame ikut diuji),
+  cross-origin tetap diuji sebagai URL.
+- **URL dalam**: `data-*`, meta refresh/og, formaction, embed/object,
+  img/script/link berparameter, dan URL hasil mining script inline
+  (fetch/XHR/endpoint) masuk antrian crawl + inject.
+- **Hidden parameter**: nama parameter yang dibaca JS
+  (`searchParams.get('x')`, `getParameter('x')`, kunci JSON tertanam)
+  plus wordlist parameter umum (q/query/search/debug/redirect/lang/…)
+  ditambahkan sebagai parameter baru dan di-inject; backend memprobe
+  canary dulu dan mendedupe sink alias.
+- **Field hidden** non-sensitif (redirect/ref/lang/id) diuji; CSRF/token
+  tetap dilewati. Input yatim hidden juga.
+- **Segmen path, postMessage** (string + object ke halaman dan iframe),
+  **localStorage/sessionStorage keys** dan **cookie** non-sensitif:
+  payload ditanam lalu reload, dibersihkan setelah job selesai.
+- **Backend crawl**: iframe/data-*/script-mining masuk antrian,
+  `robots.txt` + `sitemap.xml` dibaca untuk permukaan tersembunyi.
+  Matikan dengan `--no-deep` (CLI) bila target sensitif request.
+
+Batas per halaman GUI: maks 120 job deep inject; backend: maks 160
+target hidden-parameter per scan, tetap tunduk budget request.
