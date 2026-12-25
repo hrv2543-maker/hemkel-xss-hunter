@@ -268,44 +268,153 @@ function renderObs(obs) {
 // satu di webview tersembunyi sesi yang sama -> eksekusi JS terkonfirmasi
 // dari perubahan document.title -> XSS alert langsung di-trigger otomatis
 // di window PoC. Bukan bukti manual.
-const INVENTORY_SCRIPT = `(() => {
+const INVENTORY_SCRIPT = `(() => { try {
   const skip = new Set(['password','file','submit','button','checkbox',
-    'radio','image','reset','hidden']);
-  const forms = [...document.forms].map((f, index) => ({
-    index, action: f.action || location.href,
-    method: (f.method || 'GET').toUpperCase(),
-    hasPassword: !!f.querySelector('input[type=password]'),
-    fields: [...f.querySelectorAll('input,textarea,select')]
+    'radio','image','reset']);
+  const abs = (href, base) => { try { const u = new URL(href, base);
+    return (u.protocol === 'http:' || u.protocol === 'https:') ? u : null; }
+    catch (e) { return null; } };
+  const collectDoc = (doc, base) => {
+    const forms = [...doc.forms].map((f, index) => ({
+      index, action: abs(f.getAttribute('action') || base, base)?.href || base,
+      method: (f.method || 'GET').toUpperCase(),
+      hasPassword: !!f.querySelector('input[type=password]'),
+      fields: [...f.querySelectorAll('input,textarea,select')]
+        .map(el => ({ name: el.name || '', id: el.id || '',
+          type: (el.type || el.tagName).toLowerCase() }))
+        .filter(x => x.name)
+    }));
+    const orphanInputs = [...doc.querySelectorAll(
+        'input,textarea,select,[contenteditable]')]
+      .filter(el => !el.closest('form'))
       .map(el => ({ name: el.name || '', id: el.id || '',
-        type: (el.type || el.tagName).toLowerCase() }))
-      .filter(x => x.name)
-  }));
-  const orphanInputs = [...document.querySelectorAll(
-      'input,textarea,select,[contenteditable]')]
-    .filter(el => !el.closest('form'))
-    .map(el => ({ name: el.name || '', id: el.id || '',
-      type: el.isContentEditable ? 'contenteditable'
-        : (el.type || el.tagName).toLowerCase() }))
-    .filter(x => (x.name || x.id) && !skip.has(x.type));
-  const linksWithParams = [...document.querySelectorAll('a[href]')]
-    .map(a => { try { const u = new URL(a.href);
-      return { href: u.href, params: [...u.searchParams.keys()] }; }
-      catch (e) { return null; } })
-    .filter(x => x && x.params.length &&
-      (x.href.startsWith('http://') || x.href.startsWith('https://')))
-    .slice(0, 60);
+        type: el.isContentEditable ? 'contenteditable'
+          : (el.type || el.tagName).toLowerCase() }))
+      .filter(x => (x.name || x.id) && !skip.has(x.type));
+    const linksWithParams = [...doc.querySelectorAll('a[href],area[href]')]
+      .map(a => { const u = abs(a.getAttribute('href'), base);
+        return u ? { href: u.href, params: [...u.searchParams.keys()] } : null; })
+      .filter(x => x && x.params.length).slice(0, 60);
+    return { forms, orphanInputs, linksWithParams };
+  };
+  const main = collectDoc(document, location.href);
+  // iframe/frame: src berparameter + dokumen same-origin direkursi
+  // (target XSS game ada di iframe /level1/frame?query=1)
+  const frames = [];
+  const walkFrames = (doc, base, depth) => {
+    if (depth > 2 || frames.length >= 8) return;
+    for (const fr of doc.querySelectorAll('iframe[src],frame[src]')) {
+      const u = abs(fr.getAttribute('src'), base);
+      if (!u) continue;
+      const entry = { src: u.href,
+        queryParams: [...u.searchParams.keys()],
+        forms: [], orphanInputs: [], linksWithParams: [] };
+      try {
+        const fdoc = fr.contentDocument;
+        if (fdoc && fdoc.location.href !== 'about:blank') {
+          Object.assign(entry, collectDoc(fdoc, u.href));
+          frames.push(entry);
+          walkFrames(fdoc, u.href, depth + 1);
+          continue;
+        }
+      } catch (e) { /* cross-origin: src tetap diuji sebagai URL */ }
+      frames.push(entry);
+    }
+  };
+  walkFrames(document, location.href, 0);
+  // URL dalam: semua atribut pembawa URL + data-* + meta + formaction
+  const deepMap = new Map();
+  const addDeep = (href, source) => {
+    const u = abs(href, location.href);
+    if (!u || ![...u.searchParams.keys()].length) return;
+    if (!deepMap.has(u.href)) deepMap.set(u.href,
+      { href: u.href, params: [...u.searchParams.keys()], source });
+  };
+  document.querySelectorAll(
+    'iframe[src],frame[src],embed[src],object[data],img[src],script[src],' +
+    'link[href],form[action],button[formaction],input[formaction],' +
+    'a[href],area[href]').forEach(el => {
+      for (const attr of ['src','href','action','data','formaction']) {
+        const v = el.getAttribute && el.getAttribute(attr);
+        if (v) addDeep(v, el.tagName.toLowerCase() + '[' + attr + ']');
+      }
+    });
+  document.querySelectorAll('*').forEach(el => {
+    if (!el.attributes) return;
+    for (const at of el.attributes) {
+      if (at.name.startsWith('data-') && /[/?=]/.test(at.value) &&
+          at.value.length < 500) addDeep(at.value, at.name);
+    }
+  });
+  document.querySelectorAll('meta[content]').forEach(m => {
+    const c = m.getAttribute('content') || '';
+    const um = c.match(/url\\s*=\\s*([^;]+)/i);
+    if (um) addDeep(um[1].trim(), 'meta-refresh');
+    if (/^https?:\\/\\//.test(c)) addDeep(c, 'meta');
+  });
+  // mining script inline: URL berparameter, endpoint fetch/XHR,
+  // nama parameter yang dibaca JS, kunci JSON tertanam
+  const minedParams = new Set();
+  const scriptText = [...document.querySelectorAll('script')]
+    .map(s => s.textContent || '').join('\\n').slice(0, 600000);
+  for (const m of scriptText.matchAll(
+      /["'\`](https?:\\/\\/[^"'\`\\s]+|\\/[^"'\`\\s]*\\?[^"'\`\\s]+)["'\`]/g)) {
+    addDeep(m[1].replace(/\\\u0026/g, '&'), 'script');
+  }
+  for (const m of scriptText.matchAll(
+      /(?:searchParams|URLSearchParams|params|query)\\s*(?:\\.get\\(|\\[)\\s*["'\`]([A-Za-z0-9_.-]{1,40})["'\`]/g)) {
+    minedParams.add(m[1]);
+  }
+  for (const m of scriptText.matchAll(
+      /(?:getParameter|getQueryParam|getParam|param)\\s*\\(\\s*["'\`]([A-Za-z0-9_.-]{1,40})["'\`]/g)) {
+    minedParams.add(m[1]);
+  }
+  document.querySelectorAll(
+    'script[type="application/json"],script#__NEXT_DATA__').forEach(s => {
+      try {
+        const walk = (o, d) => { if (!o || typeof o !== 'object' || d > 4) return;
+          for (const k of Object.keys(o)) { minedParams.add(k); walk(o[k], d + 1); } };
+        walk(JSON.parse(s.textContent), 0);
+      } catch (e) {}
+    });
+  const storageKeys = [];
+  try { for (let i = 0; i < localStorage.length; i++)
+    storageKeys.push(localStorage.key(i)); } catch (e) {}
+  try { for (let i = 0; i < sessionStorage.length; i++)
+    storageKeys.push(sessionStorage.key(i)); } catch (e) {}
+  const cookieNames = document.cookie
+    ? document.cookie.split(';').map(c => c.split('=')[0].trim()).filter(Boolean)
+    : [];
   const html = document.documentElement.innerHTML.slice(0, 300000);
   const sinks = ['innerHTML','outerHTML','document.write',
     'insertAdjacentHTML','eval(','dangerouslySetInnerHTML','v-html',
-    'bypassSecurityTrust','DOMPurify','textContent']
-    .filter(s => html.includes(s));
+    'bypassSecurityTrust','DOMPurify','textContent','postMessage',
+    'addEventListener(\\'message\\'','addEventListener("message"']
+    .filter(s => html.includes(s) || scriptText.includes(s));
   return {
     url: location.href, title: document.title,
     queryParams: [...new URLSearchParams(location.search).keys()],
-    hash: location.hash, forms, orphanInputs, linksWithParams, sinks,
+    hash: location.hash, forms: main.forms,
+    orphanInputs: main.orphanInputs, linksWithParams: main.linksWithParams,
+    frames, deepUrls: [...deepMap.values()].slice(0, 80),
+    minedParams: [...minedParams].slice(0, 60),
+    storageKeys: [...new Set(storageKeys)].slice(0, 30), cookieNames,
+    sinks,
     inputCount: document.querySelectorAll('input,textarea,select').length
   };
-})()`;
+} catch (e) {
+    return { url: location.href, title: document.title,
+      queryParams: [...new URLSearchParams(location.search).keys()],
+      hash: location.hash, forms: [], orphanInputs: [], linksWithParams: [],
+      frames: [...document.querySelectorAll('iframe[src],frame[src]')]
+        .map(f => { try { const u = new URL(f.src);
+          return { src: u.href, queryParams: [...u.searchParams.keys()],
+            forms: [], orphanInputs: [], linksWithParams: [] }; }
+          catch (err) { return null; } }).filter(Boolean),
+      deepUrls: [], minedParams: [], storageKeys: [], cookieNames: [],
+      sinks: [], inputCount: 0,
+      inventoryError: String((e && e.stack) || e) };
+  } })()`;
 
 function renderAllFindings() {
   renderFindings([...injectFindings, ...backendFindings]);
@@ -338,13 +447,42 @@ function renderSurface(inv, jobCount) {
     inv.orphanInputs.map((x) => (x.name || x.id) + " (" + x.type + ")"));
   add("Link berparameter", inv.linksWithParams.slice(0, 20)
     .map((l) => l.href));
+  add("Iframe/frame (src + dokumen same-origin)",
+    (inv.frames || []).map((f) => f.src +
+      (f.forms && f.forms.length ? " · " + f.forms.length + " form" : "") +
+      (f.orphanInputs && f.orphanInputs.length
+        ? " · " + f.orphanInputs.length + " input yatim" : "")));
+  add("URL dalam (atribut/data-*/script/meta)",
+    (inv.deepUrls || []).slice(0, 25)
+      .map((d) => "[" + d.source + "] " + d.href));
+  add("Hidden parameter hasil mining JS/JSON",
+    (inv.minedParams || []).map((n) => "?" + n));
+  add("Storage keys / cookie terbaca JS",
+    [...(inv.storageKeys || []).map((k) => "storage: " + k),
+     ...(inv.cookieNames || []).map((k) => "cookie: " + k)]);
+  add("Deep inject tambahan", [
+    "hidden parameter umum (wordlist), segmen path, postMessage, " +
+    "storage keys umum, cookie umum — semua di-inject otomatis"]);
   add("Indikasi sink DOM di halaman", inv.sinks);
 }
 
 async function detectSurface(tab) {
-  const inv = await tab.webview.executeJavaScript(INVENTORY_SCRIPT, true);
-  lastInventory = inv;
-  return inv;
+  // executeJavaScript bisa gagal sesaat bila guest masih navigasi
+  // (did-finish-load halaman sebelumnya / iframe belum settle): retry
+  // beberapa kali sebelum menyerah, jangan sampai permukaan luput
+  let lastError = null;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      const inv = await tab.webview.executeJavaScript(INVENTORY_SCRIPT, true);
+      if (inv && /^https?:\/\//.test(inv.url || "")) {
+        lastInventory = inv;
+        return inv;
+      }
+      lastError = new Error("inventory kosong/url tidak valid");
+    } catch (e) { lastError = e; }
+    await new Promise((r) => setTimeout(r, 700));
+  }
+  throw lastError || new Error("deteksi permukaan gagal");
 }
 
 let autoTriggerCount = 0;
@@ -359,6 +497,30 @@ function triggerScriptFor(job) {
       el.dispatchEvent(new Event('change', {bubbles:true}));
       if (f.requestSubmit) f.requestSubmit(); else f.submit(); })()`;
   }
+  if (job.kind === "postmessage") {
+    return `(() => { const p = ${payload};
+      const targets = [window];
+      document.querySelectorAll('iframe').forEach(f => {
+        try { if (f.contentWindow) targets.push(f.contentWindow); } catch (e) {}
+      });
+      for (const w of targets) {
+        try { w.postMessage(p, '*'); } catch (e) {}
+        try { w.postMessage({ q: p, search: p, message: p, data: p,
+          html: p, value: p }, '*'); } catch (e) {}
+      } })()`;
+  }
+  if (job.kind === "storage") {
+    return `(() => { try { localStorage.setItem(
+        ${JSON.stringify(job.storageKey)}, ${payload}); } catch (e) {}
+      try { sessionStorage.setItem(
+        ${JSON.stringify(job.storageKey)}, ${payload}); } catch (e) {}
+      location.reload(); })()`;
+  }
+  if (job.kind === "cookie") {
+    return `(() => { document.cookie = ${JSON.stringify(job.cookieName)} +
+      '=' + encodeURIComponent(${payload}) + '; path=/';
+      location.reload(); })()`;
+  }
   if (job.kind === "orphan") {
     return `(() => { const el = ${job.inputId
         ? `document.getElementById(${JSON.stringify(job.inputId)})`
@@ -372,6 +534,18 @@ function triggerScriptFor(job) {
         {key:'Enter', bubbles:true})); })()`;
   }
   return "";
+}
+
+function cleanupJobState(wv, job) {
+  if (!wv || (job.kind !== "storage" && job.kind !== "cookie")) return;
+  const script = job.kind === "storage"
+    ? `(() => { try { localStorage.removeItem(
+        ${JSON.stringify(job.storageKey)}); } catch (e) {}
+        try { sessionStorage.removeItem(
+        ${JSON.stringify(job.storageKey)}); } catch (e) {} })()`
+    : `(() => { document.cookie = ${JSON.stringify(job.cookieName)} +
+        '=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT'; })()`;
+  try { wv.executeJavaScript(script, true).catch(() => {}); } catch (e) {}
 }
 
 function addInjectFinding(job, token) {
@@ -450,6 +624,7 @@ function verifyAlertTrigger(job) {
       settled = true;
       clearTimeout(timer);
       if (wcId !== null) dialogWaiters.delete(wcId);
+      cleanupJobState(wv, job);
       try { wv.remove(); } catch (e) {}
       resolve({ ok, reason: reason || "" });
     };
@@ -517,21 +692,26 @@ async function flushPendingTriggers() {
       "window PoC tidak dibuka");
 }
 
-function ensureTestWebview() {
-  if (testWebview) return testWebview;
-  testWebview = document.createElement("webview");
-  testWebview.setAttribute("partition", PARTITION);
-  testWebview.style.cssText =
+// pool 3 webview tes paralel: antrian deep 50+ job tidak boleh
+// memakan menit-menitan; token unik per job mencegah atribusi silang
+const testWebviews = [null, null, null];
+function ensureTestWebview(slot) {
+  if (testWebviews[slot]) return testWebviews[slot];
+  const wv = document.createElement("webview");
+  wv.setAttribute("partition", PARTITION);
+  wv.style.cssText =
     "position:absolute;left:-10000px;top:0;width:1100px;height:760px;";
-  $("browserArea").appendChild(testWebview);
-  return testWebview;
+  $("browserArea").appendChild(wv);
+  testWebviews[slot] = wv;
+  return wv;
 }
 
-function runInjectJob(job, token) {
+function runInjectJob(job, token, slot) {
   return new Promise((resolve) => {
-    const wv = ensureTestWebview();
+    const wv = ensureTestWebview(slot || 0);
     let settled = false;
-    let acted = job.kind !== "form" && job.kind !== "orphan";
+    let acted = !["form", "orphan", "postmessage", "storage", "cookie"]
+      .includes(job.kind);
     const startedAt = Date.now();
     const finish = (hit) => {
       if (settled) return;
@@ -539,15 +719,17 @@ function runInjectJob(job, token) {
       clearTimeout(timer);
       // job timeout penuh biasanya dialog alert tersimpan memblokir guest:
       // buang webview tes agar job berikutnya mulai dari guest bersih
-      if (!hit && Date.now() - startedAt > 6500 && testWebview === wv) {
+      if (!hit && Date.now() - startedAt > 6500 &&
+          testWebviews[slot || 0] === wv) {
         try { wv.remove(); } catch (e) {}
-        testWebview = null;
+        testWebviews[slot || 0] = null;
       }
       wv.removeEventListener("page-title-updated", onTitle);
       wv.removeEventListener("did-finish-load", onLoad);
       wv.removeEventListener("did-stop-loading", onLoad);
       wv.removeEventListener("did-navigate-in-page", onLoad);
       wv.removeEventListener("did-fail-load", onFail);
+      cleanupJobState(wv, job);
       resolve(hit);
     };
     const onTitle = (e) => {
@@ -563,9 +745,10 @@ function runInjectJob(job, token) {
           await wv.executeJavaScript(triggerScriptFor(
             { ...job, alertPayload: job.payload }), true);
         } catch (e) { /* halaman berubah saat submit: wajar */ }
-        setTimeout(() => finish(false), 2200);
+        setTimeout(() => finish(false),
+          (job.kind === "storage" || job.kind === "cookie") ? 2200 : 1500);
       } else {
-        setTimeout(() => finish(false), 1200);
+        setTimeout(() => finish(false), 500);
       }
     };
     const onFail = (e) => { if (e.isMainFrame && e.errorCode !== -3) {
@@ -595,13 +778,17 @@ async function pumpInjectQueue() {
   $("stopScanBtn").disabled = false;
   let done = 0;
   const total = injectQueue.length;
-  while (injectQueue.length) {
-    const { job, token } = injectQueue.shift();
-    done++;
-    setStatus("⚡ auto-inject " + done + "/" + total + ": " + job.label, true);
-    const hit = await runInjectJob(job, token);
-    if (hit) addInjectFinding(job, token);
-  }
+  const worker = async (slot) => {
+    while (injectQueue.length) {
+      const { job, token } = injectQueue.shift();
+      done++;
+      setStatus("⚡ deep auto-inject " + done + "/" + total +
+        " (3 paralel): " + job.label, true);
+      const hit = await runInjectJob(job, token, slot);
+      if (hit) addInjectFinding(job, token);
+    }
+  };
+  await Promise.all([worker(0), worker(1), worker(2)]);
   injecting = false;
   if (!scanning) $("stopScanBtn").disabled = true;
   const hadTriggers = pendingTriggers.length > 0;
@@ -618,7 +805,6 @@ async function autoInjectTab(tab, force) {
   if (!tab || !U.isScannableUrl(tab.url)) return;
   const key = tab.url.split("#")[0];
   if (!force && Date.now() - (injectedRecently.get(key) || 0) < 60000) return;
-  injectedRecently.set(key, Date.now());
   let inv;
   try {
     inv = await detectSurface(tab);
@@ -626,15 +812,23 @@ async function autoInjectTab(tab, force) {
     logObs("deteksi permukaan gagal: " + e.message);
     return;
   }
+  injectedRecently.set(key, Date.now());
   const token = "HEMKELXSS" +
     Math.random().toString(36).slice(2, 10).toUpperCase();
   const jobs = U.planInjectJobs(inv, token);
   renderSurface(inv, jobs.length);
+  if (inv.inventoryError) {
+    logObs("inventory deep error, fallback minimal dipakai: " +
+      inv.inventoryError.slice(0, 200));
+  }
   logObs("permukaan " + inv.url + ": " + inv.queryParams.length +
     " param query, " + inv.forms.length + " form, " +
     inv.orphanInputs.length + " input yatim, " +
-    inv.linksWithParams.length + " link berparam -> " +
-    jobs.length + " job inject");
+    inv.linksWithParams.length + " link berparam, " +
+    (inv.frames || []).length + " iframe, " +
+    (inv.deepUrls || []).length + " URL dalam, " +
+    (inv.minedParams || []).length + " param mining -> " +
+    jobs.length + " job deep inject");
   if (!$("autoInject").checked && !force) return;
   autoTriggerCount = 0;
   triggeredSurfaces.clear();
