@@ -78,6 +78,143 @@
     }
   }
 
+  // Payload auto-inject: bukan alert (memblokir), tapi set document.title
+  // ke token unik — title berubah = JS benar-benar eksekusi di Chromium.
+  function markerPayloads(token) {
+    const set = "document.title='" + token + "'";
+    // img onerror sebagai payload utama: terbukti terpicu juga saat
+    // disisipkan via innerHTML setelah load (input handler SPA), di mana
+    // svg onload hasil innerHTML pasca-load tidak selalu fire di Chromium.
+    return [
+      { name: "html", payload: "<img src=x onerror=\"" + set + "\">",
+        alertPayload: "<img src=x onerror=alert('HEMKEL-XSS')>" },
+      { name: "attr-breakout",
+        payload: "\"><img src=x onerror=\"" + set + "\">",
+        alertPayload: "\"><img src=x onerror=alert('HEMKEL-XSS')>" },
+      { name: "attr-single",
+        payload: "'><img src=x onerror=\"" + set + "\">",
+        alertPayload: "'><img src=x onerror=alert('HEMKEL-XSS')>" },
+      { name: "js-string", payload: "';" + set + ";//",
+        alertPayload: "';alert('HEMKEL-XSS');//" },
+      { name: "js-template", payload: "${" + set + "}",
+        alertPayload: "${alert('HEMKEL-XSS')}" },
+      { name: "svg-onload", payload: "<svg onload=\"" + set + "\">",
+        alertPayload: "<svg onload=alert('HEMKEL-XSS')>" },
+    ];
+  }
+
+  // URL injeksi untuk sumber hash / parameter query.
+  function buildInjectUrl(url, source, payload) {
+    const u = new URL(url);
+    if (source.kind === "hash") {
+      u.hash = payload;
+    } else if (source.kind === "query") {
+      u.searchParams.set(source.param, payload);
+    } else {
+      return "";
+    }
+    return u.toString();
+  }
+
+  const DANGEROUS_ACTION =
+    /\/(logout|signout|delete|remove|destroy|drop|unsubscribe)(\/|$|\?)/i;
+  const SKIP_INPUT_TYPES = new Set(["password", "file", "submit", "button",
+    "checkbox", "radio", "image", "reset", "hidden"]);
+  const SENSITIVE_NAME =
+    /(password|passwd|pwd|otp|mfa|2fa|csrf|xsrf|authenticity|api[_-]?key|secret|(^|[_-])token([_-]|$))/i;
+
+  // Dari inventory DOM halaman -> daftar job auto-inject yang aman diuji:
+  // hash, parameter query, field form (tanpa password), input yatim.
+  // Maksimal dibatasi agar satu halaman tidak membanjiri target.
+  function planInjectJobs(inventory, token) {
+    const jobs = [];
+    const url = inventory.url;
+    if (!isScannableUrl(url)) return jobs;
+    const payloads = markerPayloads(token);
+    const pick = (...names) =>
+      payloads.filter((p) => names.includes(p.name));
+
+    for (const p of pick("html", "attr-breakout", "js-string")) {
+      jobs.push({ kind: "hash", type: "dom", method: "GET", param: "#hash",
+        label: "DOM location.hash", payloadName: p.name,
+        payload: p.payload, alertPayload: p.alertPayload,
+        url: buildInjectUrl(url, { kind: "hash" }, p.payload),
+        pocUrl: buildInjectUrl(url, { kind: "hash" }, p.alertPayload) });
+    }
+    for (const param of (inventory.queryParams || []).slice(0, 5)) {
+      for (const p of pick("html", "attr-breakout", "js-string")) {
+        jobs.push({ kind: "query", type: "reflected", method: "GET",
+          param, label: "parameter query ?" + param,
+          payloadName: p.name, payload: p.payload,
+          alertPayload: p.alertPayload,
+          url: buildInjectUrl(url, { kind: "query", param }, p.payload),
+          pocUrl: buildInjectUrl(url, { kind: "query", param },
+            p.alertPayload) });
+      }
+    }
+    let fieldJobs = 0;
+    for (const form of inventory.forms || []) {
+      if (form.hasPassword) continue;
+      if (DANGEROUS_ACTION.test(form.action || "")) continue;
+      for (const field of form.fields || []) {
+        if (fieldJobs >= 8) break;
+        if (!field.name || SKIP_INPUT_TYPES.has(field.type) ||
+            SENSITIVE_NAME.test(field.name)) continue;
+        fieldJobs++;
+        for (const p of pick("html", "attr-breakout")) {
+          jobs.push({ kind: "form", type: "reflected",
+            method: (form.method || "GET").toUpperCase(),
+            param: field.name,
+            label: "input form " + form.method + " " +
+              (form.action || url) + " field=" + field.name,
+            payloadName: p.name, payload: p.payload,
+            alertPayload: p.alertPayload, url, pocUrl: "",
+            formIndex: form.index, fieldName: field.name });
+        }
+      }
+    }
+    let orphanJobs = 0;
+    for (const input of inventory.orphanInputs || []) {
+      if (orphanJobs >= 5) break;
+      const name = input.name || input.id;
+      if (!name || SKIP_INPUT_TYPES.has(input.type) ||
+          SENSITIVE_NAME.test(name)) continue;
+      orphanJobs++;
+      const p = payloads[0];
+      jobs.push({ kind: "orphan", type: "dom", method: "DOM",
+        param: name, label: "input tanpa form #" + name +
+          " (event input/change/Enter)",
+        payloadName: p.name, payload: p.payload,
+        alertPayload: p.alertPayload, url, pocUrl: "",
+        inputId: input.id || "", inputName: input.name || "" });
+    }
+    // link berparameter di halaman: inject parameternya juga (maks 5 link,
+    // 1 payload html per parameter) — permukaan yang sering luput
+    let linkJobs = 0;
+    const seenLink = new Set();
+    for (const link of inventory.linksWithParams || []) {
+      if (linkJobs >= 5) break;
+      if (!isScannableUrl(link.href)) continue;
+      for (const param of link.params || []) {
+        if (linkJobs >= 5) break;
+        const key = link.href.split("?")[0] + "?" + param;
+        if (seenLink.has(key)) continue;
+        seenLink.add(key);
+        linkJobs++;
+        const p = payloads[0];
+        jobs.push({ kind: "link", type: "reflected", method: "GET",
+          param, label: "parameter link " + link.href,
+          payloadName: p.name, payload: p.payload,
+          alertPayload: p.alertPayload,
+          url: buildInjectUrl(link.href, { kind: "query", param },
+            p.payload),
+          pocUrl: buildInjectUrl(link.href, { kind: "query", param },
+            p.alertPayload) });
+      }
+    }
+    return jobs.slice(0, 56);
+  }
+
   function verdictKind(verdict) {
     if (["EXECUTION-CONFIRMED", "BLIND-CONFIRMED"].includes(verdict)) return "exec";
     if (["DOM-INDICATION", "BLIND-SENT"].includes(verdict)) return "dom";
@@ -85,5 +222,6 @@
   }
 
   return { normalizeOmnibox, isScannableUrl, sanitizePostBody, hostOf,
-           verdictKind, SEARCH_ENGINES };
+           verdictKind, markerPayloads, buildInjectUrl, planInjectJobs,
+           SEARCH_ENGINES };
 });
