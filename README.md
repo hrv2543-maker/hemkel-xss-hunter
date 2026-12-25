@@ -1,4 +1,4 @@
-# HEMKEL XSS Hunter v2.4.1
+# HEMKEL XSS Hunter v2.4.2
 
 Scanner XSS context-aware + GUI ala [XSSTRON](https://github.com/RenwaX23/XSSTRON),
 dibangun ulang tanpa Electron usang. Python **stdlib-only**: jalan di
@@ -285,3 +285,23 @@ target hidden-parameter per scan, tetap tunduk budget request.
 - Teruji Electron: `/title-normalize` 0 exec 0 popup; `/frame-host`
   3 EXECUTION-CONFIRMED (termasuk payload base64-eval) + 1 window PoC
   terverifikasi dialog.
+
+## Mass / Findings / Bersihkan (v2.4.2)
+
+- Mass scan maks **50 URL** (satu per baris, duplikat dibuang, baris
+  berlebih dipotong dengan catatan Log). Budget request/halaman
+  diskalakan mengikuti jumlah URL (`min(5000, N×150)` request,
+  `min(200, N×6)` halaman) agar URL terakhir tetap teruji.
+- Klik manual Mass/Scan tidak lagi ditelan dedupe auto-scan dan
+  mengambil prioritas antrian depan; bila scan lain berjalan, status
+  menampilkan antrian secara eksplisit.
+- **Bersihkan** kini permanen untuk job aktif: poll status tidak
+  menghidupkan lagi kartu/badge yang dibersihkan; findings scan
+  berikutnya tampil normal.
+- Status auto-inject tidak tertimpa poll backend scan; status akhir
+  berbunyi "scan selesai · confirmed X · blind-sent Y · DOM Z".
+- Teruji Electron: mass tepat 50 URL selesai (50 halaman, 113
+  request, 2 REFLECTION-CONFIRMED sink unik), Bersihkan tetap kosong
+  setelah 3 detik, auto-crawl/auto-scan/auto-inject di `/frame-host`
+  menghasilkan 7 EXECUTION-CONFIRMED + 2 window PoC terverifikasi,
+  backend auto-scan selesai confirmed 1.
