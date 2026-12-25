@@ -77,6 +77,13 @@ class Lab(BaseHTTPRequestHandler):
             self._send(f"<html><body>Hasil untuk: {v}</body></html>")
         elif p.path == "/safe":
             self._send(f"<html><body>Hasil untuk: {html.escape(v)}</body></html>")
+        elif p.path == "/title-echo":
+            # gaya search engine: query dipantulkan ke <title> sebagai teks
+            # ter-escape — marker title TIDAK boleh menganggap ini eksekusi
+            self._send(f"<html><head><title>{html.escape(v)} - Lab Search"
+                       f"</title></head><body><input value=\""
+                       f"{html.escape(v, quote=True)}\">"
+                       f"<p>0 hasil</p></body></html>")
         elif p.path == "/attr":
             self._send(f'<html><body><input value="{v}"></body></html>')
         elif p.path == "/attr-safe":
