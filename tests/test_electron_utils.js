@@ -37,4 +37,51 @@ assert.strictEqual(U.verdictKind("BLIND-CONFIRMED"), "exec");
 assert.strictEqual(U.verdictKind("DOM-INDICATION"), "dom");
 assert.strictEqual(U.verdictKind("REFLECTION-CONFIRMED"), "refl");
 
+// auto-inject: payload marker + perencanaan job dari inventory DOM
+const payloads = U.markerPayloads("HEMKELXSSABC123");
+assert.ok(payloads[0].payload.includes("document.title='HEMKELXSSABC123'"));
+assert.ok(payloads[0].alertPayload.includes("alert('HEMKEL-XSS')"));
+assert.strictEqual(
+  U.buildInjectUrl("https://a.example/p?q=1#x", { kind: "hash" }, "<svg>"),
+  "https://a.example/p?q=1#%3Csvg%3E");
+assert.ok(U.buildInjectUrl("https://a.example/p?q=1",
+  { kind: "query", param: "q" }, "<svg>").includes("q=%3Csvg%3E"));
+
+const jobs = U.planInjectJobs({
+  url: "http://127.0.0.1:8765/search?q=hello",
+  queryParams: ["q"],
+  forms: [
+    { index: 0, action: "http://127.0.0.1:8765/comment-post",
+      method: "POST", hasPassword: false,
+      fields: [{ name: "name", type: "text" },
+               { name: "csrf_token", type: "hidden" }] },
+    { index: 1, action: "http://127.0.0.1:8765/login", method: "POST",
+      hasPassword: true,
+      fields: [{ name: "username", type: "text" },
+               { name: "password", type: "password" }] },
+    { index: 2, action: "http://127.0.0.1:8765/logout", method: "POST",
+      hasPassword: false, fields: [{ name: "x", type: "text" }] },
+  ],
+  orphanInputs: [
+    { name: "q_orphan", id: "q_orphan", type: "search" },
+    { name: "note", id: "note", type: "contenteditable" },
+    { name: "api_key", id: "", type: "text" },
+  ],
+  linksWithParams: [
+    { href: "http://127.0.0.1:8765/attr?name=hello", params: ["name"] },
+    { href: "http://127.0.0.1:8765/attr?name=lagi", params: ["name"] },
+  ],
+}, "HEMKELXSSABC123");
+const kinds = {};
+for (const j of jobs) kinds[j.kind] = (kinds[j.kind] || 0) + 1;
+assert.strictEqual(kinds.hash, 3, JSON.stringify(kinds));
+assert.strictEqual(kinds.query, 3);
+assert.strictEqual(kinds.form, 2); // hanya field name, login+logout skip
+assert.strictEqual(kinds.orphan, 2); // api_key skip
+assert.strictEqual(kinds.link, 1); // dedupe link sama
+assert.ok(jobs.every((j) => !j.payload.includes("alert(")),
+  "payload marker tidak boleh alert (memblokir)");
+assert.ok(jobs.filter((j) => j.pocUrl)
+  .every((j) => decodeURIComponent(j.pocUrl).includes("alert(")));
+
 console.log("electron utils: semua assert PASS");
