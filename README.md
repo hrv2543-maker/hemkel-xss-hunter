@@ -1,4 +1,4 @@
-# HEMKEL XSS Hunter v2.2
+# HEMKEL XSS Hunter v2.3
 
 Scanner XSS context-aware + GUI ala [XSSTRON](https://github.com/RenwaX23/XSSTRON),
 dibangun ulang tanpa Electron usang. Python **stdlib-only**: jalan di
@@ -81,12 +81,23 @@ verifikasi browser opsional).
 Browser Chromium sungguhan — bukan iframe/preview: tab, omnibox +
 pencarian, back/forward/reload, bookmark, history, find-in-page, zoom,
 DevTools, User-Agent switcher, proxy (Burp/mitmproxy), sesi cookie/storage
-normal terpisah dari Chrome utama. Auto-scan jalan setiap navigasi dan
-setiap POST form yang tertangkap saat browsing (field password/token
-otomatis dibuang, tidak dicatat). Temuan live di sidebar
-Findings/Mass/Settings/History/Log, PoC dibuka di window baru, notifikasi
-desktop saat finding terkonfirmasi. Backend scanner Python dijalankan
-otomatis oleh Electron.
+normal terpisah dari Chrome utama.
+
+**Flow ala XSSTRON**: buka web lewat GUI → GUI otomatis mendeteksi semua
+permukaan injeksi di halaman aktif (parameter query, DOM `location.hash`,
+form + input field, input tanpa form/SPA, contenteditable, link
+berparameter, indikasi sink DOM — terlihat di tab **Surface**) → payload
+marker di-inject satu per satu di webview tersembunyi sesi yang sama →
+eksekusi JS terkonfirmasi dari perubahan `document.title` → **XSS alert
+langsung di-trigger otomatis di window PoC**, tanpa bukti manual.
+Toggle toolbar: `auto-scan` (engine Python: crawl, WAF bypass, blind,
+header, JSON), `⚡ auto-inject`, `💥 auto-trigger PoC` (maks 6 window per
+halaman, 1 per permukaan). Form login/password dan action
+logout/delete tidak pernah di-inject; POST form yang kamu submit saat
+browsing juga tertangkap dan di-scan (field sensitif dibuang).
+Temuan live di sidebar Findings/Surface/Mass/Settings/History/Log,
+notifikasi desktop saat finding terkonfirmasi. Backend scanner Python
+dijalankan otomatis oleh Electron.
 
 ```bash
 cd electron

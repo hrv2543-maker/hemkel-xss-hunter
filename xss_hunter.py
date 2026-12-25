@@ -37,7 +37,7 @@ from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 MAX_BODY = 2_000_000
 DANGEROUS_PATH = re.compile(r"(logout|signout|sign-out|delete|remove|destroy|drop)", re.I)
 PROBE_CHARS = "'\"<>`=();{}/-:$ \n"
@@ -160,6 +160,7 @@ class PageParser(HTMLParser):
         self.base_url = base_url
         self.links: list[str] = []
         self.forms: list[Form] = []
+        self.orphan_inputs: list[tuple[str, str]] = []  # (name/id, type)
         self.scripts: list[str] = []       # inline script bodies
         self.script_srcs: list[str] = []
         self._form: Form | None = None
@@ -177,6 +178,14 @@ class PageParser(HTMLParser):
             self.forms.append(self._form)
         elif tag in ("input", "textarea", "select") and self._form is not None and a.get("name"):
             self._form.fields[a["name"]] = (a.get("type", "text").lower(), a.get("value", ""))
+        elif tag in ("input", "textarea", "select") and self._form is None \
+                and (a.get("name") or a.get("id")):
+            # input di luar form (SPA/JS-driven): tetap permukaan injeksi,
+            # diuji sebagai parameter GET pada URL halaman
+            self.orphan_inputs.append(
+                (a.get("name") or a["id"], a.get("type", "text").lower()))
+        elif a.get("contenteditable") in ("", "true") and (a.get("id") or a.get("name")):
+            self.orphan_inputs.append((a.get("name") or a["id"], "contenteditable"))
         elif tag == "script":
             if a.get("src"):
                 self.script_srcs.append(urllib.parse.urljoin(self.base_url, a["src"]))
@@ -907,6 +916,15 @@ class Scanner:
                     self.add_target(Target("GET", full, name, base, url))
                 else:
                     self.add_target(Target("POST", form.action, name, base, url))
+        for name, itype in parser.orphan_inputs:
+            if itype in ("password", "file", "submit", "button", "checkbox",
+                         "radio", "image", "reset", "hidden"):
+                continue
+            if CSRF_FIELD.search(name):
+                continue
+            sep = "&" if "?" in url else "?"
+            full = url.split("#")[0] + sep + urllib.parse.urlencode({name: "test"})
+            self.add_target(Target("GET", full, name, {}, url))
         return parser
 
     def crawl(self, seeds: list[str]):
