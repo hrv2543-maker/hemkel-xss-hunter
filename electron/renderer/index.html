@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy"
+  content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; connect-src http://127.0.0.1:*">
+<title>HEMKEL XSS Hunter</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="tabstrip">
+  <div id="tabs"></div>
+  <button id="newTabBtn" title="Tab baru (Ctrl+T)">+</button>
+  <div id="brand"><span class="logo">🕶️</span> <b>HEMKEL</b> XSS Hunter</div>
+</div>
+
+<div id="toolbar">
+  <button id="backBtn" title="Back (Alt+←)">←</button>
+  <button id="fwdBtn" title="Forward (Alt+→)">→</button>
+  <button id="reloadBtn" title="Reload (Ctrl+R)">⟳</button>
+  <button id="stopLoadBtn" title="Stop loading" hidden>✕</button>
+  <button id="homeBtn" title="Home">⌂</button>
+  <div id="omniboxWrap">
+    <span id="schemeIcon" title="">🔒</span>
+    <input id="omnibox" spellcheck="false" autocomplete="off"
+      placeholder="URL target dalam scope izinmu, atau ketik untuk mencari…">
+    <button id="bookmarkBtn" title="Bookmark halaman ini">☆</button>
+  </div>
+  <label class="chk" title="Scan otomatis setiap navigasi + POST form yang tertangkap">
+    <input type="checkbox" id="autoScan" checked> auto-scan
+  </label>
+  <button id="scanBtn" class="primary" title="Scan halaman aktif sekarang">◎ Scan</button>
+  <button id="stopScanBtn" class="danger" disabled>Stop</button>
+  <button id="findingsToggle" title="Panel temuan">
+    Findings <span id="badge" hidden>0</span>
+  </button>
+  <button id="devtoolsBtn" title="DevTools halaman aktif">&lt;/&gt;</button>
+  <button id="menuBtn" title="Settings">⚙</button>
+</div>
+
+<div id="bookmarksBar" hidden></div>
+
+<div id="findBar" hidden>
+  <input id="findInput" placeholder="Cari di halaman…">
+  <span id="findCount"></span>
+  <button id="findPrev">↑</button>
+  <button id="findNext">↓</button>
+  <button id="findClose">✕</button>
+</div>
+
+<div id="main">
+  <div id="browserArea">
+    <div id="webviews"></div>
+    <div id="startPage">
+      <div class="startCard">
+        <div class="startLogo">🕶️</div>
+        <h1>HEMKEL XSS Hunter</h1>
+        <p>Browser pentest ala XSSTRON: browsing seperti biasa, scanner
+           bekerja di background — GET, POST form tertangkap, JSON API,
+           header, blind callback. Temuan muncul live di panel kanan,
+           PoC dibuka di window baru.</p>
+        <div class="quickRow">
+          <button data-quick="http://127.0.0.1:8765/">🧪 Lab lokal :8765</button>
+          <button data-quick="https://duckduckgo.com/">🦆 DuckDuckGo</button>
+          <button id="quickSettings">⚙️ Settings scanner</button>
+        </div>
+        <p class="muted">Jalankan lab dulu: <code>python3 lab/vulnerable_lab.py 8765</code>
+           · Hanya scan target dalam scope izinmu.</p>
+        <div id="backendState" class="muted"></div>
+      </div>
+    </div>
+    <div id="loadError" hidden></div>
+  </div>
+
+  <aside id="sidebar">
+    <div id="sideTabs">
+      <button class="sideTab on" data-side="findings">🎯 Findings</button>
+      <button class="sideTab" data-side="mass">📋 Mass</button>
+      <button class="sideTab" data-side="settings">⚙️ Settings</button>
+      <button class="sideTab" data-side="history">🕘 History</button>
+      <button class="sideTab" data-side="log">📝 Log</button>
+    </div>
+
+    <section class="sidePanel on" id="side-findings">
+      <div class="row">
+        <button id="dlMd" disabled>⬇ report.md</button>
+        <button id="dlJson" disabled>⬇ report.json</button>
+        <button id="dlHtml" disabled>⬇ report.html</button>
+        <button id="blindCheckBtn">📡 Cek callback</button>
+        <button id="clearFindingsBtn">Bersihkan</button>
+      </div>
+      <div id="findingsList">
+        <p class="empty">Belum ada temuan. Buka target di address bar —
+        dengan auto-scan aktif, halaman + form POST yang kamu submit
+        langsung diuji dan hasilnya muncul di sini.</p>
+      </div>
+    </section>
+
+    <section class="sidePanel" id="side-mass">
+      <div class="field"><label>Satu URL per baris (maks 50)</label>
+        <textarea id="massText" placeholder="https://a.example/search?q=1&#10;https://b.example/?s=2"></textarea></div>
+      <button id="massBtn" class="primary">Scan semua</button>
+    </section>
+
+    <section class="sidePanel" id="side-settings">
+      <h3>Auto-update</h3>
+      <div class="field"><label>URL update.json</label>
+        <input id="setUpdateUrl" placeholder="https://github.com/hrv2543-maker/hemkel-xss-hunter/releases/latest/download/update.json"></div>
+      <label class="chk"><input type="checkbox" id="setAutoCheck" checked>
+        cek update saat GUI dibuka</label><br>
+      <label class="chk"><input type="checkbox" id="setAutoApply">
+        pasang otomatis bila ada versi baru</label>
+      <div class="row">
+        <button id="updateSaveBtn">Simpan</button>
+        <button id="updateCheckBtn">Cek update</button>
+        <button id="updateApplyBtn" class="primary" disabled>Update sekarang</button>
+      </div>
+      <p class="empty" id="updateState">Versi: …</p>
+
+      <h3>Scanner</h3>
+      <label class="chk"><input type="checkbox" id="setWaf" checked>
+        bypass WAF/filter agresif + double-encoding</label><br>
+      <label class="chk"><input type="checkbox" id="setPolyglot" checked>
+        payload polyglot multi-konteks</label><br>
+      <label class="chk"><input type="checkbox" id="setHeaderXss">
+        XSS via header (reflected + blind)</label><br>
+      <label class="chk"><input type="checkbox" id="setCapturePost" checked>
+        tangkap POST form saat browsing lalu scan (field password/token
+        otomatis dibuang, tidak dicatat)</label>
+      <div class="field"><label>Payload custom (satu per baris, {TOKEN})</label>
+        <textarea id="setCustom" class="small"></textarea></div>
+      <div class="field"><label>Template JSON body API</label>
+        <textarea id="setJson" class="small" placeholder='{"q":"test","user":{"name":"x"}}'></textarea></div>
+      <div class="field"><label>Method JSON</label>
+        <select id="setJsonMethod"><option>POST</option><option>PUT</option><option>PATCH</option></select></div>
+      <div class="field"><label>Login otomatis — URL login</label>
+        <input id="setLoginUrl" placeholder="https://target.example/login"></div>
+      <div class="field"><label>Username test account</label>
+        <input id="setLoginUser" autocomplete="off"></div>
+      <div class="field"><label>Password (memori saja, dikosongkan setelah scan)</label>
+        <input id="setLoginPass" type="password" autocomplete="off"></div>
+      <div class="field"><label>Teks penanda login sukses</label>
+        <input id="setLoginSuccess"></div>
+      <div class="field"><label>Blind callback URL</label>
+        <input id="setBlindUrl" placeholder="http://127.0.0.1:8890 atau https://cb.example/c/{TOKEN}.js"></div>
+      <div class="field"><label>Blind admin URL</label>
+        <input id="setBlindAdmin" placeholder="http://127.0.0.1:8890"></div>
+      <div class="field"><label>Blind admin token</label>
+        <input id="setBlindToken" type="password" autocomplete="off"></div>
+      <div class="field"><label>Tunggu callback (detik)</label>
+        <input id="setBlindWait" type="number" value="0" min="0" max="120"></div>
+      <div class="grid2">
+        <div class="field"><label>Kedalaman crawl</label>
+          <input id="setDepth" type="number" value="1" min="0" max="5"></div>
+        <div class="field"><label>Maks halaman</label>
+          <input id="setPages" type="number" value="20" min="1" max="200"></div>
+        <div class="field"><label>Budget request</label>
+          <input id="setReq" type="number" value="600" min="10" max="5000"></div>
+        <div class="field"><label>Delay (detik)</label>
+          <input id="setDelay" type="number" value="0.1" min="0" max="5" step="0.05"></div>
+      </div>
+      <div class="field"><label>Host scope tambahan (pisah koma)</label>
+        <input id="setScope"></div>
+      <div class="field"><label>Cookie test account (opsional)</label>
+        <input id="setCookie" type="password" autocomplete="off"></div>
+      <label class="chk"><input type="checkbox" id="setNoCrawl"> jangan crawl</label><br>
+      <label class="chk"><input type="checkbox" id="setBrowser">
+        verifikasi eksekusi headless Chromium (Playwright)</label><br>
+      <label class="chk"><input type="checkbox" id="setInsecure">
+        abaikan verifikasi TLS (lab)</label>
+
+      <h3>Browser</h3>
+      <div class="field"><label>Search engine omnibox</label>
+        <select id="setEngine">
+          <option value="duckduckgo">DuckDuckGo</option>
+          <option value="google">Google</option>
+          <option value="bing">Bing</option>
+        </select></div>
+      <div class="field"><label>User-Agent</label>
+        <select id="setUa">
+          <option value="">Default Chromium</option>
+          <option value="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36">Chrome Windows</option>
+          <option value="Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1">Safari iPhone</option>
+          <option value="Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36">Chrome Android</option>
+          <option value="HEMKEL-XSS-Hunter (authorized testing)">HEMKEL identifier</option>
+        </select></div>
+      <div class="field"><label>Proxy (kosong = langsung; mis. 127.0.0.1:8080
+        untuk Burp/mitmproxy)</label>
+        <input id="setProxy" placeholder="127.0.0.1:8080"></div>
+      <div class="row">
+        <button id="proxyApplyBtn">Terapkan proxy</button>
+        <button id="clearSessionBtn" class="danger">Hapus cookie + cache</button>
+        <button id="restartBackendBtn">Restart backend scanner</button>
+      </div>
+      <p class="empty">Sesi browser tersimpan di partisi khusus HEMKEL,
+        terpisah dari Chrome utamamu.</p>
+    </section>
+
+    <section class="sidePanel" id="side-history">
+      <div class="row"><button id="clearHistoryBtn">Bersihkan history</button></div>
+      <div id="historyList"></div>
+    </section>
+
+    <section class="sidePanel" id="side-log">
+      <div id="obsList"><p class="empty">Observasi non-finding dan log
+      aktivitas scanner muncul di sini.</p></div>
+    </section>
+  </aside>
+</div>
+
+<div id="statusbar">
+  <span id="stState">siap</span>
+  <span id="stCounts"></span>
+  <span id="stUrl"></span>
+  <span id="stZoom">100%</span>
+</div>
+
+<script src="../lib/utils.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
