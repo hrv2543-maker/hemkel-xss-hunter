@@ -1,4 +1,4 @@
-# HEMKEL XSS Hunter v2.3.1
+# HEMKEL XSS Hunter v2.3.2
 
 Scanner XSS context-aware + GUI ala [XSSTRON](https://github.com/RenwaX23/XSSTRON),
 dibangun ulang tanpa Electron usang. Python **stdlib-only**: jalan di
