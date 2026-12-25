@@ -127,7 +127,7 @@
         <input id="setUpdateUrl" placeholder="https://github.com/hrv2543-maker/hemkel-xss-hunter/releases/latest/download/update.json"></div>
       <label class="chk"><input type="checkbox" id="setAutoCheck" checked>
         cek update saat GUI dibuka</label><br>
-      <label class="chk"><input type="checkbox" id="setAutoApply">
+      <label class="chk"><input type="checkbox" id="setAutoApply" checked>
         pasang otomatis bila ada versi baru</label>
       <div class="row">
         <button id="updateSaveBtn">Simpan</button>
@@ -146,8 +146,10 @@
       <label class="chk"><input type="checkbox" id="setCapturePost" checked>
         tangkap POST form saat browsing lalu scan (field password/token
         otomatis dibuang, tidak dicatat)</label>
-      <div class="field"><label>Payload custom (satu per baris, {TOKEN})</label>
-        <textarea id="setCustom" class="small"></textarea></div>
+      <h3 class="keep-setting">Payload custom</h3>
+      <div class="field keep-setting"><label>Satu payload per baris, placeholder {TOKEN} (maks 20). Langsung dipakai scan berikutnya, tanpa tombol simpan.</label>
+        <textarea id="setCustom" placeholder="&lt;svg onload=alert('{TOKEN}')&gt;"></textarea></div>
+      <h3 class="keep-setting">Blind XSS</h3>
       <div class="field"><label>Template JSON body API</label>
         <textarea id="setJson" class="small" placeholder='{"q":"test","user":{"name":"x"}}'></textarea></div>
       <div class="field"><label>Method JSON</label>
@@ -160,14 +162,15 @@
         <input id="setLoginPass" type="password" autocomplete="off"></div>
       <div class="field"><label>Teks penanda login sukses</label>
         <input id="setLoginSuccess"></div>
-      <div class="field"><label>Blind callback URL</label>
+      <div class="field keep-setting"><label>Blind callback URL</label>
         <input id="setBlindUrl" placeholder="http://127.0.0.1:8890 atau https://cb.example/c/{TOKEN}.js"></div>
-      <div class="field"><label>Blind admin URL</label>
+      <div class="field keep-setting"><label>Blind admin URL</label>
         <input id="setBlindAdmin" placeholder="http://127.0.0.1:8890"></div>
-      <div class="field"><label>Blind admin token</label>
+      <div class="field keep-setting"><label>Blind admin token</label>
         <input id="setBlindToken" type="password" autocomplete="off"></div>
-      <div class="field"><label>Tunggu callback (detik)</label>
+      <div class="field keep-setting"><label>Tunggu callback (detik)</label>
         <input id="setBlindWait" type="number" value="0" min="0" max="120"></div>
+      <p class="empty keep-setting">Isi Blind callback URL untuk mengaktifkan payload blind XSS (script callback + beacon img dibuat otomatis per konteks, token unik per scan). Cek hit lewat tombol 📡 Cek callback di tab Findings.</p>
       <div class="grid2">
         <div class="field"><label>Kedalaman crawl</label>
           <input id="setDepth" type="number" value="1" min="0" max="5"></div>

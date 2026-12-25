@@ -122,3 +122,9 @@ textarea.small{min-height:70px}
 #statusbar .spin{color:var(--blue)}
 #stUrl{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:900px){#sidebar{width:340px}#brand{display:none}}
+
+/* Settings sederhana: hanya payload custom + blind XSS yang tampil;
+   kontrol lain tetap ada di DOM dengan nilai default agresif agar
+   scanner/auto-update berjalan tanpa perlu diatur */
+#side-settings > *:not(.keep-setting){display:none!important}
+#setCustom{min-height:150px;font-family:ui-monospace,Consolas,monospace;font-size:.82rem}

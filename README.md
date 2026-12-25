@@ -1,4 +1,4 @@
-# HEMKEL XSS Hunter v2.4.2
+# HEMKEL XSS Hunter v2.4.3
 
 Scanner XSS context-aware + GUI ala [XSSTRON](https://github.com/RenwaX23/XSSTRON),
 dibangun ulang tanpa Electron usang. Python **stdlib-only**: jalan di
@@ -305,3 +305,15 @@ target hidden-parameter per scan, tetap tunduk budget request.
   setelah 3 detik, auto-crawl/auto-scan/auto-inject di `/frame-host`
   menghasilkan 7 EXECUTION-CONFIRMED + 2 window PoC terverifikasi,
   backend auto-scan selesai confirmed 1.
+
+## Settings sederhana (v2.4.3)
+
+Menu Settings hanya menampilkan dua hal: **Payload custom** (satu per
+baris, placeholder `{TOKEN}`, maks 20, langsung dipakai scan
+berikutnya) dan **Blind XSS** (callback URL, admin URL, admin token,
+tunggu callback). Semua kontrol lain berjalan dengan default agresif
+di belakang layar: bypass WAF + polyglot aktif, deep crawl aktif,
+auto-update cek + pasang otomatis saat GUI dibuka (restart GUI untuk
+memakai versi baru). Teruji Electron: panel Settings hanya berisi
+custom payload + blind XSS; scan lab dengan custom payload + blind
+callback menghasilkan 1 REFLECTION-CONFIRMED + 24 BLIND-SENT.
