@@ -14,6 +14,10 @@ const path = require("path");
 
 const TOOL_ROOT = path.resolve(__dirname, "..");
 const PARTITION = "persist:hemkel-xss";
+// UA Chrome bersih tanpa token Electron: Google menolak login dari
+// webview ber-UA Electron ("browser or app may not be secure")
+const CLEAN_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
+app.userAgentFallback = CLEAN_UA;
 let mainWindow = null;
 let backend = null; // {proc, baseUrl, token}
 let backendError = "";
@@ -293,6 +297,14 @@ ipcMain.handle("restart-backend", async () => {
 });
 
 app.whenReady().then(async () => {
+  try {
+    const ses = session.fromPartition(PARTITION);
+    // proxy lama yang tersimpan di partisi (mis. Burp 127.0.0.1:8080
+    // yang sedang mati) membuat semua halaman ERR_CONNECTION_TIMED_OUT;
+    // Settings kini sederhana tanpa kontrol proxy, jadi selalu direct
+    await ses.setProxy({ mode: "direct" });
+    ses.setUserAgent(CLEAN_UA);
+  } catch (e) { /* sesi tetap jalan dengan default */ }
   installPostCapture();
   await startBackend();
   createMainWindow();

@@ -885,9 +885,11 @@ function navigateTab(tab, url) {
   tab.url = url;
   tab.title = U.hostOf(url) || url;
   $("loadError").hidden = true;
-  const ua = $("setUa").value;
+  const ua = $("setUa").value ||
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+    "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
   try {
-    if (ua && tab.webview.setUserAgent) tab.webview.setUserAgent(ua);
+    if (tab.webview.setUserAgent) tab.webview.setUserAgent(ua);
   } catch (e) {}
   tab.webview.src = url;
   if (tab.id === activeTabId) {
@@ -1017,11 +1019,23 @@ function wireWebview(tab) {
   });
   wv.addEventListener("did-fail-load", (e) => {
     if (e.errorCode === -3 || !e.isMainFrame) return; // aborted
+    const url = e.validatedURL || tab.url;
+    // timeout/DNS/koneksi putus: coba ulang sekali otomatis
+    const retryable = [-118, -105, -106, -102, -101, -109, -7];
+    if (retryable.includes(e.errorCode) && tab._retriedFor !== url) {
+      tab._retriedFor = url;
+      setStatus("koneksi ke " + (U.hostOf(url) || url) +
+        " timeout, mencoba lagi sekali…", true);
+      setTimeout(() => { try { wv.src = url; } catch (err) {} }, 2000);
+      return;
+    }
     const box = $("loadError");
     box.hidden = false;
-    box.textContent = "Gagal memuat " + (e.validatedURL || tab.url) +
+    box.textContent = "Gagal memuat " + url +
       " — " + (e.errorDescription || ("kode " + e.errorCode)) +
-      ". Cek koneksi/proxy, atau buka di browser sistem.";
+      " (sudah dicoba ulang sekali, proxy GUI dimatikan otomatis). " +
+      "Cek internet/firewall/antivirus Windows, atau buka alamat ini " +
+      "di browser sistem untuk memastikan situsnya bisa diakses.";
   });
   wv.addEventListener("new-window", (e) => {
     e.preventDefault();
