@@ -591,96 +591,37 @@ function addInjectFinding(job, token) {
 
 let pendingTriggers = [];
 
-// Gate akurasi popup: window PoC HANYA dibuka setelah payload alert
-// dibuktikan memicu dialog JS sungguhan. Verifikasi jalan di webview
-// tersembunyi sesi yang sama; main process mendengarkan
-// Page.javascriptDialogOpening dan melaporkan dialognya. Syarat lolos:
-// dialog muncul DAN pesannya mengandung marker HEMKEL-XSS. Marker title
-// saja tidak cukup untuk membuka popup, dan dialog lain (cookie banner
-// dsb.) tidak dihitung.
-const dialogWaiters = new Map();
-if (window.hemkel && window.hemkel.onPocDialog) {
-  window.hemkel.onPocDialog((d) => {
-    const waiter = dialogWaiters.get(d.webContentsId);
-    if (waiter && String(d.message || "").includes("HEMKEL-XSS")) {
-      waiter(d);
-    }
-  });
-}
-
-function verifyAlertTrigger(job) {
-  return new Promise((resolve) => {
-    const wv = document.createElement("webview");
-    wv.setAttribute("partition", PARTITION);
-    // src awal wajib: tanpa navigasi pertama guest tidak attach dan
-    // did-attach tidak pernah fire (deadlock sampai timeout)
-    wv.setAttribute("src", "about:blank");
-    wv.style.cssText =
-      "position:absolute;left:-10000px;top:0;width:1100px;height:760px;";
-    let settled = false;
-    let wcId = null;
-    const finish = (ok, reason) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (wcId !== null) dialogWaiters.delete(wcId);
-      cleanupJobState(wv, job);
-      try { wv.remove(); } catch (e) {}
-      resolve({ ok, reason: reason || "" });
-    };
-    const timer = setTimeout(() => finish(false, "timeout 8s tanpa dialog"), 8000);
-    wv.addEventListener("did-attach", async () => {
-      try {
-        wcId = wv.getWebContentsId();
-        dialogWaiters.set(wcId, () => finish(true, "dialog terverifikasi"));
-        const watching = await window.hemkel.watchDialogs(wcId);
-        if (!watching) return finish(false, "watch-dialogs gagal");
-        if (job.pocUrl) {
-          wv.loadURL(job.pocUrl).catch(() => {});
-        } else {
-          // abaikan did-finish-load about:blank awal; script trigger
-          // hanya jalan di halaman target sebenarnya
-          const onLoad = () => {
-            let current = "";
-            try { current = wv.getURL(); } catch (e) {}
-            if (!current || current === "about:blank") return;
-            wv.removeEventListener("did-finish-load", onLoad);
-            wv.executeJavaScript(triggerScriptFor(job), true)
-              .catch(() => {});
-          };
-          wv.addEventListener("did-finish-load", onLoad);
-          wv.loadURL(job.url).catch(() => {});
-        }
-      } catch (e) { finish(false, "error: " + e.message); }
-    }, { once: true });
-    $("browserArea").appendChild(wv);
-  });
-}
+// Gate akurasi popup ada di main process (openPocWindow): window PoC
+// dibuat tersembunyi dan hanya ditampilkan saat dialog alert
+// HEMKEL-XSS benar-benar muncul di window itu sendiri.
 
 async function flushPendingTriggers() {
   const jobs = pendingTriggers;
   pendingTriggers = [];
   if (!jobs.length) return;
   setStatus("memverifikasi alert PoC (" + jobs.length +
-    " kandidat) — window PoC hanya dibuka bila dialog benar-benar muncul…");
+    " kandidat) — window hanya tampil bila dialog benar-benar muncul…");
   let opened = 0;
   for (const job of jobs) {
-    // satu retry untuk kegagalan transien (guest/debugger), syarat
-    // dialog sungguhan tidak dilonggarkan
-    let result = await verifyAlertTrigger(job);
-    if (!result.ok) {
-      await new Promise((r) => setTimeout(r, 600));
-      result = await verifyAlertTrigger(job);
+    // satu eksekusi di window PoC itu sendiri (tersembunyi dulu):
+    // window hanya ditampilkan main process saat dialog alert
+    // HEMKEL-XSS muncul di window tersebut; gagal = window ditutup
+    // tanpa pernah terlihat user. Satu retry untuk kegagalan transien.
+    let result = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      result = await window.hemkel.openPoc(
+        job.pocUrl || job.url,
+        job.pocUrl ? undefined : triggerScriptFor(job), true);
+      if (result && result.verified) break;
+      await new Promise((res) => setTimeout(res, 500));
     }
-    const verified = result.ok;
-    if (verified) {
+    if (result && result.verified) {
       opened++;
-      if (job.pocUrl) window.hemkel.openPoc(job.pocUrl);
-      else window.hemkel.openPoc(job.url, triggerScriptFor(job));
-      logObs("PoC alert TERVERIFIKASI dialog: " + job.label);
+      logObs("PoC alert TERVERIFIKASI dialog di window PoC: " + job.label);
     } else {
-      logObs("PoC alert TIDAK terpicu saat verifikasi (" + result.reason +
-        "), window tidak dibuka: " + job.label);
+      logObs("PoC alert TIDAK terpicu (" +
+        ((result && result.reason) || "tidak diketahui") +
+        "), popup ditahan: " + job.label);
     }
   }
   setStatus(opened
