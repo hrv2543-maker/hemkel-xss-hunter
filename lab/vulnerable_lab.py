@@ -125,6 +125,16 @@ class Lab(BaseHTTPRequestHandler):
                        ".get('debug');fetch('/search?q=fromscript');"
                        "document.body.innerHTML+=d||'';</script>"
                        "</body></html>")
+        elif p.path == "/title-normalize":
+            # gaya Kagi Maps: query dinormalisasi (quote/plus dibuang)
+            # lalu dipantulkan ke <title> + search box sebagai teks.
+            # Marker token terpecah akan tersambung lagi di sini;
+            # marker char-code tidak boleh terkonfirmasi.
+            norm = re.sub(r"['\"+]", "", v)
+            self._send(f"<html><head><title>Search: {html.escape(norm)}"
+                       f" - Lab Maps</title></head><body>"
+                       f"<input value=\"{html.escape(norm, quote=True)}\">"
+                       f"</body></html>")
         elif p.path == "/attr":
             self._send(f'<html><body><input value="{v}"></body></html>')
         elif p.path == "/attr-safe":
