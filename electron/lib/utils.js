@@ -118,6 +118,12 @@
       u.hash = payload;
     } else if (source.kind === "query") {
       u.searchParams.set(source.param, payload);
+    } else if (source.kind === "path") {
+      // retokenize: segmen payload lama diganti, bukan ditumpuk
+      const base = u.pathname.replace(/\/+$/, "")
+        .replace(/\/[^/]*HEMKELXSS[^/]*$/i, "");
+      u.pathname = base + "/" + encodeURIComponent(payload);
+      u.search = ""; u.hash = "";
     } else {
       return "";
     }
@@ -126,8 +132,18 @@
 
   const DANGEROUS_ACTION =
     /\/(logout|signout|delete|remove|destroy|drop|unsubscribe)(\/|$|\?)/i;
+  // hidden TIDAK di-skip: field hidden (redirect/ref/lang/id) permukaan
+  // injeksi nyata; yang sensitif tetap dibuang via SENSITIVE_NAME.
   const SKIP_INPUT_TYPES = new Set(["password", "file", "submit", "button",
-    "checkbox", "radio", "image", "reset", "hidden"]);
+    "checkbox", "radio", "image", "reset"]);
+  // Kandidat hidden parameter: parameter yang tidak muncul di URL/form
+  // tapi sering dibaca server/JS (reflected tanpa pernah ditautkan).
+  const COMMON_HIDDEN_PARAMS = ["q", "query", "search", "keyword", "term",
+    "input", "name", "title", "message", "comment", "redirect", "url",
+    "next", "return", "callback", "lang", "theme", "debug", "test", "ref",
+    "source", "file", "path", "template", "view", "sort", "filter",
+    "category", "tag", "page", "id", "type", "mode", "action", "format",
+    "data", "value", "author", "email", "username", "content"];
   const SENSITIVE_NAME =
     /(password|passwd|pwd|otp|mfa|2fa|csrf|xsrf|authenticity|api[_-]?key|secret|(^|[_-])token([_-]|$))/i;
 
@@ -196,31 +212,150 @@
         alertPayload: p.alertPayload, url, pocUrl: "",
         inputId: input.id || "", inputName: input.name || "" });
     }
-    // link berparameter di halaman: inject parameternya juga (maks 5 link,
-    // 1 payload html per parameter) — permukaan yang sering luput
+    // link berparameter + URL dalam dari atribut/script/iframe/data-*:
+    // permukaan yang sering luput (kasus XSS game: target di iframe
+    // /level1/frame?query=1, bukan di halaman utama)
     let linkJobs = 0;
     const seenLink = new Set();
-    for (const link of inventory.linksWithParams || []) {
-      if (linkJobs >= 5) break;
-      if (!isScannableUrl(link.href)) continue;
-      for (const param of link.params || []) {
-        if (linkJobs >= 5) break;
-        const key = link.href.split("?")[0] + "?" + param;
+    const addUrlParamJobs = (href, params, kind, labelPrefix, payloadNames, cap) => {
+      if (!isScannableUrl(href)) return;
+      for (const param of params || []) {
+        if (linkJobs >= cap) return;
+        const key = href.split(/[?#]/)[0] + "?" + param;
         if (seenLink.has(key)) continue;
         seenLink.add(key);
         linkJobs++;
+        for (const p of pick(...payloadNames)) {
+          jobs.push({ kind, type: "reflected", method: "GET",
+            param, label: labelPrefix + " ?" + param + " " + href,
+            payloadName: p.name, payload: p.payload,
+            alertPayload: p.alertPayload,
+            url: buildInjectUrl(href, { kind: "query", param }, p.payload),
+            pocUrl: buildInjectUrl(href, { kind: "query", param },
+              p.alertPayload) });
+        }
+      }
+    };
+    for (const link of inventory.linksWithParams || []) {
+      addUrlParamJobs(link.href, link.params, "link", "parameter link",
+        ["html"], 8);
+    }
+    for (const frame of inventory.frames || []) {
+      addUrlParamJobs(frame.src, frame.queryParams, "frame",
+        "parameter iframe", ["html", "attr-breakout"], 20);
+      // form/input di dalam iframe same-origin: navigasi langsung ke URL
+      // frame di webview tes, formIndex berlaku di dokumen frame itu
+      let frameFields = 0;
+      for (const form of frame.forms || []) {
+        if (form.hasPassword || DANGEROUS_ACTION.test(form.action || "")) continue;
+        for (const field of form.fields || []) {
+          if (frameFields >= 4) break;
+          if (!field.name || SKIP_INPUT_TYPES.has(field.type) ||
+              SENSITIVE_NAME.test(field.name)) continue;
+          frameFields++;
+          const p = payloads[0];
+          jobs.push({ kind: "form", type: "reflected",
+            method: (form.method || "GET").toUpperCase(), param: field.name,
+            label: "input form iframe " + frame.src + " field=" + field.name,
+            payloadName: p.name, payload: p.payload,
+            alertPayload: p.alertPayload, url: frame.src, pocUrl: "",
+            formIndex: form.index, fieldName: field.name });
+        }
+      }
+      for (const input of frame.orphanInputs || []) {
+        const name = input.name || input.id;
+        if (!name || SKIP_INPUT_TYPES.has(input.type) ||
+            SENSITIVE_NAME.test(name)) continue;
         const p = payloads[0];
-        jobs.push({ kind: "link", type: "reflected", method: "GET",
-          param, label: "parameter link " + link.href,
+        jobs.push({ kind: "orphan", type: "dom", method: "DOM", param: name,
+          label: "input iframe tanpa form #" + name + " " + frame.src,
+          payloadName: p.name, payload: p.payload,
+          alertPayload: p.alertPayload, url: frame.src, pocUrl: "",
+          inputId: input.id || "", inputName: input.name || "" });
+        break;
+      }
+    }
+    for (const deep of inventory.deepUrls || []) {
+      addUrlParamJobs(deep.href, deep.params, "deepurl",
+        "URL dalam (" + (deep.source || "atribut/script") + ")",
+        ["html"], 32);
+    }
+    // hidden parameter hasil mining JS/JSON (searchParams.get('x') dsb.)
+    // + wordlist parameter umum: ditambahkan sebagai parameter baru
+    const existing = new Set(inventory.queryParams || []);
+    const mined = (inventory.minedParams || [])
+      .filter((n) => /^[A-Za-z0-9_.-]{1,40}$/.test(n) &&
+        !existing.has(n) && !SENSITIVE_NAME.test(n));
+    let hiddenJobs = 0;
+    for (const param of [...new Set(mined)].slice(0, 10)) {
+      existing.add(param); hiddenJobs++;
+      for (const p of pick("html", "attr-breakout")) {
+        jobs.push({ kind: "hidden", type: "reflected", method: "GET",
+          param, label: "hidden parameter hasil mining JS ?" + param,
           payloadName: p.name, payload: p.payload,
           alertPayload: p.alertPayload,
-          url: buildInjectUrl(link.href, { kind: "query", param },
-            p.payload),
-          pocUrl: buildInjectUrl(link.href, { kind: "query", param },
+          url: buildInjectUrl(url, { kind: "query", param }, p.payload),
+          pocUrl: buildInjectUrl(url, { kind: "query", param },
             p.alertPayload) });
       }
     }
-    return jobs.slice(0, 56);
+    for (const param of COMMON_HIDDEN_PARAMS) {
+      if (hiddenJobs >= 30) break;
+      if (existing.has(param)) continue;
+      existing.add(param); hiddenJobs++;
+      const p = payloads[0];
+      jobs.push({ kind: "hidden", type: "reflected", method: "GET",
+        param, label: "hidden parameter umum ?" + param,
+        payloadName: p.name, payload: p.payload,
+        alertPayload: p.alertPayload,
+        url: buildInjectUrl(url, { kind: "query", param }, p.payload),
+        pocUrl: buildInjectUrl(url, { kind: "query", param },
+          p.alertPayload) });
+    }
+    // segmen path: refleksi di error page / routing path
+    {
+      const p = payloads[0];
+      jobs.push({ kind: "path", type: "reflected", method: "GET",
+        param: "path", label: "segmen path URL",
+        payloadName: p.name, payload: p.payload,
+        alertPayload: p.alertPayload,
+        url: buildInjectUrl(url, { kind: "path" }, p.payload),
+        pocUrl: buildInjectUrl(url, { kind: "path" }, p.alertPayload) });
+    }
+    // postMessage: listener yang menulis data pesan ke DOM
+    {
+      const p = payloads[0];
+      jobs.push({ kind: "postmessage", type: "dom", method: "DOM",
+        param: "postMessage", label: "window.postMessage ke halaman+iframe",
+        payloadName: p.name, payload: p.payload,
+        alertPayload: p.alertPayload, url, pocUrl: "" });
+    }
+    // storage keys yang sudah ada + kunci umum yang sering dirender
+    const storageKeys = [...new Set([...(inventory.storageKeys || []),
+      "name", "search", "query", "theme", "lang", "message"])]
+      .filter((k) => /^[A-Za-z0-9_.-]{1,40}$/.test(k) &&
+        !SENSITIVE_NAME.test(k)).slice(0, 6);
+    for (const key of storageKeys) {
+      const p = payloads[0];
+      jobs.push({ kind: "storage", type: "dom", method: "DOM", param: key,
+        label: "localStorage/sessionStorage[" + key + "] lalu reload",
+        payloadName: p.name, payload: p.payload,
+        alertPayload: p.alertPayload, url, pocUrl: "", storageKey: key });
+    }
+    // cookie non-sensitif yang terbaca JS + nama umum yang sering dirender
+    const cookieNames = [...new Set([...(inventory.cookieNames || []),
+      "lang", "theme", "name", "search"])]
+      .filter((k) => /^[A-Za-z0-9_.-]{1,40}$/.test(k) &&
+        !SENSITIVE_NAME.test(k) &&
+        !/(session|auth|jwt|sid)/i.test(k)).slice(0, 5);
+    for (const name of cookieNames) {
+      const p = payloads[0];
+      jobs.push({ kind: "cookie", type: "reflected", method: "GET",
+        param: name, label: "cookie " + name + " lalu reload",
+        payloadName: p.name, payload: p.payload,
+        alertPayload: p.alertPayload, url, pocUrl: "", cookieName: name });
+    }
+    return jobs.slice(0, 120);
   }
 
   // Ganti token job dengan token unik per job. Payload harus dibangun
@@ -234,7 +369,10 @@
     const out = { ...job, payload: fresh.payload };
     if (job.kind === "hash") {
       out.url = buildInjectUrl(job.url, { kind: "hash" }, fresh.payload);
-    } else if (job.kind === "query" || job.kind === "link") {
+    } else if (job.kind === "path") {
+      out.url = buildInjectUrl(job.url, { kind: "path" }, fresh.payload);
+    } else if (["query", "link", "frame", "deepurl", "hidden"]
+        .includes(job.kind)) {
       out.url = buildInjectUrl(job.url,
         { kind: "query", param: job.param }, fresh.payload);
     }
@@ -249,6 +387,6 @@
 
   return { normalizeOmnibox, isScannableUrl, sanitizePostBody, hostOf,
            verdictKind, markerPayloads, buildInjectUrl, planInjectJobs,
-           retokenizeJob,
+           retokenizeJob, COMMON_HIDDEN_PARAMS,
            SEARCH_ENGINES };
 });
