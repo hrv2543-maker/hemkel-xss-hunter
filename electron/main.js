@@ -147,7 +147,7 @@ function createMainWindow() {
   });
 }
 
-function openPocWindow(url) {
+function openPocWindow(url, script) {
   if (!/^https?:\/\//i.test(String(url || ""))) return false;
   const win = new BrowserWindow({
     width: 1100, height: 760,
@@ -161,6 +161,15 @@ function openPocWindow(url) {
     },
   });
   win.loadURL(url);
+  // auto-trigger ala XSSTRON: untuk finding form/input, isi payload alert
+  // dan submit/dispatch event otomatis begitu halaman PoC selesai dimuat,
+  // jadi XSS benar-benar terpicu di depan user tanpa langkah manual.
+  if (typeof script === "string" && script.length > 0 &&
+      script.length <= 4000) {
+    win.webContents.once("did-finish-load", () => {
+      win.webContents.executeJavaScript(script, true).catch(() => {});
+    });
+  }
   return true;
 }
 
@@ -171,7 +180,7 @@ ipcMain.handle("backend-info", () => ({
   toolRoot: TOOL_ROOT,
   appVersion: app.getVersion(),
 }));
-ipcMain.handle("open-poc", (_e, url) => openPocWindow(url));
+ipcMain.handle("open-poc", (_e, url, script) => openPocWindow(url, script));
 ipcMain.handle("open-external", (_e, url) => {
   if (/^https?:\/\//i.test(String(url || ""))) shell.openExternal(url);
   return true;

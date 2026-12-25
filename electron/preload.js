@@ -6,7 +6,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("hemkel", {
   backendInfo: () => ipcRenderer.invoke("backend-info"),
   restartBackend: () => ipcRenderer.invoke("restart-backend"),
-  openPoc: (url) => ipcRenderer.invoke("open-poc", url),
+  openPoc: (url, script) => ipcRenderer.invoke("open-poc", url, script),
   openExternal: (url) => ipcRenderer.invoke("open-external", url),
   clearSession: () => ipcRenderer.invoke("clear-session"),
   setProxy: (rules) => ipcRenderer.invoke("set-proxy", rules),
