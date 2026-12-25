@@ -147,30 +147,78 @@ function createMainWindow() {
   });
 }
 
-function openPocWindow(url, script) {
-  if (!/^https?:\/\//i.test(String(url || ""))) return false;
-  const win = new BrowserWindow({
-    width: 1100, height: 760,
-    title: "PoC — " + url,
-    autoHideMenuBar: true,
-    webPreferences: {
-      partition: PARTITION,
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
-  });
-  win.loadURL(url);
-  // auto-trigger ala XSSTRON: untuk finding form/input, isi payload alert
-  // dan submit/dispatch event otomatis begitu halaman PoC selesai dimuat,
-  // jadi XSS benar-benar terpicu di depan user tanpa langkah manual.
-  if (typeof script === "string" && script.length > 0 &&
-      script.length <= 4000) {
-    win.webContents.once("did-finish-load", () => {
-      win.webContents.executeJavaScript(script, true).catch(() => {});
-    });
+function openPocWindow(url, script, requireVerified) {
+  if (!/^https?:\/\//i.test(String(url || ""))) {
+    return Promise.resolve({ verified: false, reason: "URL tidak valid" });
   }
-  return true;
+  return new Promise((resolve) => {
+    const win = new BrowserWindow({
+      width: 1100, height: 760,
+      title: "PoC — " + url,
+      autoHideMenuBar: true,
+      show: !requireVerified,
+      webPreferences: {
+        partition: PARTITION,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    let settled = false;
+    const finish = (result, closeWindow) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (closeWindow && !win.isDestroyed()) win.close();
+      resolve(result);
+    };
+    const timer = requireVerified
+      ? setTimeout(() => finish(
+          { verified: false,
+            reason: "dialog alert tidak muncul dalam 9 detik" }, true),
+          9000)
+      : null;
+    if (requireVerified) {
+      try {
+        if (!win.webContents.debugger.isAttached()) {
+          win.webContents.debugger.attach("1.3");
+        }
+      } catch (e) {
+        return finish({ verified: false,
+          reason: "debugger gagal: " + e.message }, true);
+      }
+      win.webContents.debugger.on("message", (_e, method, params) => {
+        if (method !== "Page.javascriptDialogOpening" || settled) return;
+        const message = String((params && params.message) || "");
+        if (message.includes("HEMKEL-XSS")) {
+          // dialog sungguhan di window ini: tampilkan window dengan
+          // alert masih terbuka untuk user, jangan di-accept otomatis
+          if (!win.isDestroyed()) { win.show(); win.focus(); }
+          finish({ verified: true, reason: "dialog terverifikasi" }, false);
+        } else {
+          win.webContents.debugger.sendCommand(
+            "Page.handleJavaScriptDialog", { accept: true })
+            .catch(() => {});
+        }
+      });
+      win.webContents.debugger.sendCommand("Page.enable").catch(() => {});
+    }
+    win.on("closed", () => finish(
+      { verified: false, reason: "window PoC ditutup sebelum dialog" },
+      false));
+    win.loadURL(url);
+    // auto-trigger ala XSSTRON: untuk finding form/input, isi payload
+    // alert dan submit/dispatch event otomatis begitu halaman selesai
+    if (typeof script === "string" && script.length > 0 &&
+        script.length <= 4000) {
+      win.webContents.once("did-finish-load", () => {
+        win.webContents.executeJavaScript(script, true).catch(() => {});
+      });
+    }
+    if (!requireVerified) {
+      finish({ verified: false, reason: "manual, tanpa gate" }, false);
+    }
+  });
 }
 
 ipcMain.handle("backend-info", () => ({
@@ -180,7 +228,8 @@ ipcMain.handle("backend-info", () => ({
   toolRoot: TOOL_ROOT,
   appVersion: app.getVersion(),
 }));
-ipcMain.handle("open-poc", (_e, url, script) => openPocWindow(url, script));
+ipcMain.handle("open-poc", (_e, url, script, requireVerified) =>
+  openPocWindow(url, script, !!requireVerified));
 
 // Verifikasi alert sungguhan sebelum window PoC dibuka: pasang debugger
 // protocol pada guest verifikasi tersembunyi, dengarkan
