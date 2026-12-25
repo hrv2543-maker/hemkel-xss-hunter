@@ -37,7 +37,7 @@ from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "2.4.3"
+VERSION = "2.4.4"
 MAX_BODY = 2_000_000
 DANGEROUS_PATH = re.compile(r"(logout|signout|sign-out|delete|remove|destroy|drop)", re.I)
 PROBE_CHARS = "'\"<>`=();{}/-:$ \n"
