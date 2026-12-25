@@ -58,6 +58,12 @@ class Lab(BaseHTTPRequestHandler):
             <a href="/dom3">dom jquery</a>
             <a href="/dom-safe">dom safe (kontrol)</a>
             <a href="/orphan">input yatim DOM (rentan)</a>
+            <a href="/frame-host">iframe host gaya xss-game (rentan di frame)</a>
+            <a href="/hidden-param">hidden parameter (rentan bila ?debug=)</a>
+            <a href="/postmsg">postMessage DOM (rentan)</a>
+            <a href="/storage-page">localStorage DOM (rentan)</a>
+            <a href="/cookie-page">cookie reflected (rentan)</a>
+            <a href="/deep-attrs">data-*/script mining (rentan)</a>
             <a href="/login">login</a>
             <a href="/admin-blind">admin blind (simulasi)</a>
             <a href="/logout">logout (harus di-skip crawler)</a>
@@ -84,6 +90,41 @@ class Lab(BaseHTTPRequestHandler):
                        f"</title></head><body><input value=\""
                        f"{html.escape(v, quote=True)}\">"
                        f"<p>0 hasil</p></body></html>")
+        elif p.path == "/frame-host":
+            # gaya xss-game level1: halaman utama bersih, target rentan
+            # hidup di iframe berparameter
+            self._send("<html><body><h1>Level</h1>"
+                       "<iframe src=\"/search?q=hello\"></iframe>"
+                       "</body></html>")
+        elif p.path == "/hidden-param":
+            hv = q.get("debug", q.get("search", ""))
+            self._send(f"<html><body><p>halaman biasa</p>"
+                       f"<div>{hv}</div></body></html>")
+        elif p.path == "/postmsg":
+            self._send("<html><body><div id=out></div><script>"
+                       "addEventListener('message',e=>{"
+                       "document.getElementById('out').innerHTML="
+                       "typeof e.data==='string'?e.data:(e.data.q||'');});"
+                       "</script></body></html>")
+        elif p.path == "/storage-page":
+            self._send("<html><body><div id=out></div><script>"
+                       "document.getElementById('out').innerHTML="
+                       "localStorage.getItem('name')||'';"
+                       "</script></body></html>")
+        elif p.path == "/cookie-page":
+            raw = self.headers.get("Cookie") or ""
+            lang = ""
+            for part in raw.split(";"):
+                if part.strip().startswith("lang="):
+                    lang = urllib.parse.unquote(part.strip()[5:])
+            self._send(f"<html><body>Bahasa: {lang}</body></html>")
+        elif p.path == "/deep-attrs":
+            self._send("<html><body>"
+                       "<div data-url=\"/search?q=hello\"></div>"
+                       "<script>const d=new URLSearchParams(location.search)"
+                       ".get('debug');fetch('/search?q=fromscript');"
+                       "document.body.innerHTML+=d||'';</script>"
+                       "</body></html>")
         elif p.path == "/attr":
             self._send(f'<html><body><input value="{v}"></body></html>')
         elif p.path == "/attr-safe":
