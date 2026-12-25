@@ -10,5 +10,5 @@
     "check": "node --check main.js && node --check preload.js && node --check renderer/app.js && node --check lib/utils.js",
     "start": "electron ."
   },
-  "version": "2.4.1"
+  "version": "2.4.2"
 }
