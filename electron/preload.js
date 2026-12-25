@@ -13,4 +13,9 @@ contextBridge.exposeInMainWorld("hemkel", {
   onCapturedPost: (handler) => {
     ipcRenderer.on("captured-post", (_event, data) => handler(data));
   },
+  watchDialogs: (webContentsId) =>
+    ipcRenderer.invoke("watch-dialogs", webContentsId),
+  onPocDialog: (handler) => {
+    ipcRenderer.on("poc-dialog", (_event, data) => handler(data));
+  },
 });

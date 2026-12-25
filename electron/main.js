@@ -6,8 +6,8 @@
 // sandboxed tanpa Node, PoC dibuka di window sandboxed sesi yang sama.
 "use strict";
 
-const { app, BrowserWindow, ipcMain, session, shell, dialog, Menu } =
-  require("electron");
+const { app, BrowserWindow, ipcMain, session, shell, dialog, Menu,
+        webContents } = require("electron");
 const { spawn } = require("child_process");
 const fs = require("fs");
 const path = require("path");
@@ -181,6 +181,38 @@ ipcMain.handle("backend-info", () => ({
   appVersion: app.getVersion(),
 }));
 ipcMain.handle("open-poc", (_e, url, script) => openPocWindow(url, script));
+
+// Verifikasi alert sungguhan sebelum window PoC dibuka: pasang debugger
+// protocol pada guest verifikasi tersembunyi, dengarkan
+// Page.javascriptDialogOpening, terima dialognya otomatis, dan laporkan
+// ke renderer. Window PoC hanya dibuka renderer bila dialog berisi
+// marker HEMKEL-XSS benar-benar muncul — bukan berdasarkan asumsi.
+const dialogWatched = new Set();
+ipcMain.handle("watch-dialogs", (event, webContentsId) => {
+  const wc = webContents.fromId(Number(webContentsId));
+  if (!wc || wc.isDestroyed()) return false;
+  try {
+    if (!wc.debugger.isAttached()) wc.debugger.attach("1.3");
+  } catch (e) { return false; }
+  wc.debugger.sendCommand("Page.enable").catch(() => {});
+  if (!dialogWatched.has(wc.id)) {
+    dialogWatched.add(wc.id);
+    wc.once("destroyed", () => dialogWatched.delete(wc.id));
+    wc.debugger.on("message", (_e, method, params) => {
+      if (method !== "Page.javascriptDialogOpening") return;
+      if (!event.sender.isDestroyed()) {
+        event.sender.send("poc-dialog", {
+          webContentsId: wc.id,
+          type: String((params && params.type) || ""),
+          message: String((params && params.message) || ""),
+        });
+      }
+      wc.debugger.sendCommand("Page.handleJavaScriptDialog",
+        { accept: true }).catch(() => {});
+    });
+  }
+  return true;
+});
 ipcMain.handle("open-external", (_e, url) => {
   if (/^https?:\/\//i.test(String(url || ""))) shell.openExternal(url);
   return true;
