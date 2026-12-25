@@ -17,6 +17,14 @@ let lastFindingCount = -1;
 let scanQueue = [];
 let scanning = false;
 const scannedRecently = new Map(); // url+post -> timestamp (anti scan dobel)
+// auto-inject (deteksi parameter/DOM/input lalu inject payload marker)
+let backendFindings = [];
+let injectFindings = [];
+let injectQueue = [];
+let injecting = false;
+let testWebview = null;
+let lastInventory = null;
+const injectedRecently = new Map(); // url tanpa hash -> timestamp
 
 const history = loadJson("hemkel-history", []);
 const bookmarks = loadJson("hemkel-bookmarks", []);
@@ -127,7 +135,8 @@ function pollUntilDone() {
         if (s.findings.length !== lastFindingCount || s.state !== "running") {
           const grew = s.findings.length > Math.max(lastFindingCount, 0);
           lastFindingCount = s.findings.length;
-          renderFindings(s.findings);
+          backendFindings = s.findings;
+          renderAllFindings();
           if (grew && s.state === "running") {
             const conf = s.findings.filter((f) =>
               f.verdict.includes("CONFIRMED")).length;
@@ -170,8 +179,9 @@ function renderStatus(s) {
     `request ${s.requests} · confirmed ${conf} · blind-sent ${blind} · DOM ${dom}` +
     (s.login && s.login !== "tidak diminta" ? " · login: " + s.login : "");
   const badge = $("badge");
-  badge.textContent = s.findings.length;
-  badge.hidden = !s.findings.length;
+  const total = s.findings.length + injectFindings.length;
+  badge.textContent = total;
+  badge.hidden = !total;
 }
 
 function notify(title, body) {
@@ -217,12 +227,14 @@ function renderFindings(findings) {
     card.appendChild(el("div", "meta",
       f.severity_candidate + " · eksekusi: " + f.browser_execution));
     const row = el("div", "row");
-    if (f.method === "GET" && f.type !== "dom") {
+    const pocUrl = f.poc_url ||
+      (f.method === "GET" && f.type !== "dom" ? f.url : "");
+    if (pocUrl) {
       const poc = el("button", "primary", "▶ PoC window");
-      poc.onclick = () => window.hemkel.openPoc(f.url);
+      poc.onclick = () => window.hemkel.openPoc(pocUrl);
       row.appendChild(poc);
       const tab = el("button", "", "Buka di tab");
-      tab.onclick = () => newTab(f.url, true);
+      tab.onclick = () => newTab(pocUrl, true);
       row.appendChild(tab);
     }
     const cp = el("button", "", "Salin payload");
@@ -247,6 +259,307 @@ function renderObs(obs) {
     box.appendChild(el("div", "obs",
       [o.url, o.param, o.context, o.note].filter(Boolean).join(" · ")));
   }
+}
+
+// ------------------------------------------------------------ auto-inject
+// Flow ala XSSTRON: buka web di GUI -> GUI mendeteksi semua permukaan
+// (parameter query, DOM hash, form, input field, input yatim,
+// contenteditable, link berparameter) -> inject payload marker satu per
+// satu di webview tersembunyi sesi yang sama -> eksekusi JS terkonfirmasi
+// dari perubahan document.title -> XSS alert langsung di-trigger otomatis
+// di window PoC. Bukan bukti manual.
+const INVENTORY_SCRIPT = `(() => {
+  const skip = new Set(['password','file','submit','button','checkbox',
+    'radio','image','reset','hidden']);
+  const forms = [...document.forms].map((f, index) => ({
+    index, action: f.action || location.href,
+    method: (f.method || 'GET').toUpperCase(),
+    hasPassword: !!f.querySelector('input[type=password]'),
+    fields: [...f.querySelectorAll('input,textarea,select')]
+      .map(el => ({ name: el.name || '', id: el.id || '',
+        type: (el.type || el.tagName).toLowerCase() }))
+      .filter(x => x.name)
+  }));
+  const orphanInputs = [...document.querySelectorAll(
+      'input,textarea,select,[contenteditable]')]
+    .filter(el => !el.closest('form'))
+    .map(el => ({ name: el.name || '', id: el.id || '',
+      type: el.isContentEditable ? 'contenteditable'
+        : (el.type || el.tagName).toLowerCase() }))
+    .filter(x => (x.name || x.id) && !skip.has(x.type));
+  const linksWithParams = [...document.querySelectorAll('a[href]')]
+    .map(a => { try { const u = new URL(a.href);
+      return { href: u.href, params: [...u.searchParams.keys()] }; }
+      catch (e) { return null; } })
+    .filter(x => x && x.params.length &&
+      (x.href.startsWith('http://') || x.href.startsWith('https://')))
+    .slice(0, 60);
+  const html = document.documentElement.innerHTML.slice(0, 300000);
+  const sinks = ['innerHTML','outerHTML','document.write',
+    'insertAdjacentHTML','eval(','dangerouslySetInnerHTML','v-html',
+    'bypassSecurityTrust','DOMPurify','textContent']
+    .filter(s => html.includes(s));
+  return {
+    url: location.href, title: document.title,
+    queryParams: [...new URLSearchParams(location.search).keys()],
+    hash: location.hash, forms, orphanInputs, linksWithParams, sinks,
+    inputCount: document.querySelectorAll('input,textarea,select').length
+  };
+})()`;
+
+function renderAllFindings() {
+  renderFindings([...injectFindings, ...backendFindings]);
+  const badge = $("badge");
+  const total = injectFindings.length + backendFindings.length;
+  badge.textContent = total;
+  badge.hidden = !total;
+}
+
+function renderSurface(inv, jobCount) {
+  const box = $("surfaceList");
+  box.replaceChildren();
+  const add = (title, lines) => {
+    box.appendChild(el("h3", "", title));
+    if (!lines.length) {
+      box.appendChild(el("p", "empty", "— tidak ada"));
+      return;
+    }
+    for (const line of lines) box.appendChild(el("div", "obs", line));
+  };
+  box.appendChild(el("div", "obs",
+    "Halaman: " + inv.url + " · total input field: " + inv.inputCount +
+    " · job auto-inject direncanakan: " + jobCount));
+  add("Parameter query", inv.queryParams.map((p) => "?" + p));
+  add("DOM hash", ["location.hash" + (inv.hash ? " = " + inv.hash : " (kosong, tetap diuji)")]);
+  add("Form + input field", inv.forms.flatMap((f) =>
+    f.fields.map((x) => f.method + " " + f.action + " · " + x.name +
+      " (" + x.type + ")" + (f.hasPassword ? " · form login, dilewati" : ""))));
+  add("Input tanpa form / contenteditable",
+    inv.orphanInputs.map((x) => (x.name || x.id) + " (" + x.type + ")"));
+  add("Link berparameter", inv.linksWithParams.slice(0, 20)
+    .map((l) => l.href));
+  add("Indikasi sink DOM di halaman", inv.sinks);
+}
+
+async function detectSurface(tab) {
+  const inv = await tab.webview.executeJavaScript(INVENTORY_SCRIPT, true);
+  lastInventory = inv;
+  return inv;
+}
+
+let autoTriggerCount = 0;
+const triggeredSurfaces = new Set(); // 1 window PoC per permukaan
+function triggerScriptFor(job) {
+  const payload = JSON.stringify(job.alertPayload);
+  if (job.kind === "form") {
+    return `(() => { const f = document.forms[${job.formIndex}];
+      if (!f) return; const el = f.elements[${JSON.stringify(job.fieldName)}];
+      if (!el) return; el.focus(); el.value = ${payload};
+      el.dispatchEvent(new Event('input', {bubbles:true}));
+      el.dispatchEvent(new Event('change', {bubbles:true}));
+      if (f.requestSubmit) f.requestSubmit(); else f.submit(); })()`;
+  }
+  if (job.kind === "orphan") {
+    return `(() => { const el = ${job.inputId
+        ? `document.getElementById(${JSON.stringify(job.inputId)})`
+        : `document.querySelector('[name=${JSON.stringify(job.inputName)}]')`};
+      if (!el) return; el.focus();
+      if (el.isContentEditable) el.textContent = ${payload};
+      else el.value = ${payload};
+      el.dispatchEvent(new Event('input', {bubbles:true}));
+      el.dispatchEvent(new Event('change', {bubbles:true}));
+      el.dispatchEvent(new KeyboardEvent('keydown',
+        {key:'Enter', bubbles:true})); })()`;
+  }
+  return "";
+}
+
+function addInjectFinding(job, token) {
+  const key = job.label + "|" + job.payloadName;
+  if (injectFindings.some((f) => f._key === key)) return;
+  const finding = {
+    _key: key,
+    verdict: "EXECUTION-CONFIRMED", type: job.type, method: job.method,
+    param: job.param, context: job.label + " · payload " + job.payloadName,
+    url: job.pocUrl || job.url, poc_url: job.pocUrl || "",
+    payload: job.alertPayload, interaction_required: false,
+    severity_candidate: "High candidate — eksekusi JS terkonfirmasi " +
+      "otomatis di Chromium (marker title " + token + ")",
+    browser_execution: "confirmed_auto_inject",
+    reproduction: "Auto-inject GUI: " + job.label + "\nPayload marker: " +
+      job.payload + "\nPayload alert: " + job.alertPayload +
+      (job.pocUrl ? "\nPoC URL: " + job.pocUrl
+                  : "\nIsi field " + job.param + " di " + job.url +
+                    " dengan payload alert lalu submit/Enter."),
+  };
+  injectFindings.unshift(finding);
+  renderAllFindings();
+  notify("💥 XSS terpicu otomatis", job.label);
+  logObs("EXECUTION-CONFIRMED auto-inject: " + job.label);
+  // 💥 auto-trigger diantrekan dan di-flush setelah antrian inject halaman
+  // ini selesai: trigger form stored menyimpan payload alert di target,
+  // dan alert tersimpan itu akan memblokir webview tes job berikutnya
+  // bila window PoC dibuka di tengah antrian.
+  const surfaceKey = job.kind + "|" + job.param + "|" +
+    job.url.split(/[?#]/)[0];
+  if ($("autoTrigger").checked && autoTriggerCount < 6 &&
+      !triggeredSurfaces.has(surfaceKey)) {
+    triggeredSurfaces.add(surfaceKey);
+    autoTriggerCount++;
+    pendingTriggers.push(job);
+    setStatus("💥 XSS terkonfirmasi: " + job.label +
+      " — window PoC dibuka otomatis setelah antrian inject selesai");
+  } else {
+    setStatus("💥 XSS terkonfirmasi: " + job.label +
+      " (auto-trigger mati/batas popup, pakai tombol PoC)");
+  }
+}
+
+let pendingTriggers = [];
+function flushPendingTriggers() {
+  const jobs = pendingTriggers;
+  pendingTriggers = [];
+  for (const job of jobs) {
+    if (job.pocUrl) window.hemkel.openPoc(job.pocUrl);
+    else window.hemkel.openPoc(job.url, triggerScriptFor(job));
+  }
+  if (jobs.length) {
+    setStatus("💥 " + jobs.length +
+      " XSS di-trigger otomatis di window PoC");
+  }
+}
+
+function ensureTestWebview() {
+  if (testWebview) return testWebview;
+  testWebview = document.createElement("webview");
+  testWebview.setAttribute("partition", PARTITION);
+  testWebview.style.cssText =
+    "position:absolute;left:-10000px;top:0;width:1100px;height:760px;";
+  $("browserArea").appendChild(testWebview);
+  return testWebview;
+}
+
+function runInjectJob(job, token) {
+  return new Promise((resolve) => {
+    const wv = ensureTestWebview();
+    let settled = false;
+    let acted = job.kind !== "form" && job.kind !== "orphan";
+    const startedAt = Date.now();
+    const finish = (hit) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      // job timeout penuh biasanya dialog alert tersimpan memblokir guest:
+      // buang webview tes agar job berikutnya mulai dari guest bersih
+      if (!hit && Date.now() - startedAt > 6500 && testWebview === wv) {
+        try { wv.remove(); } catch (e) {}
+        testWebview = null;
+      }
+      wv.removeEventListener("page-title-updated", onTitle);
+      wv.removeEventListener("did-finish-load", onLoad);
+      wv.removeEventListener("did-stop-loading", onLoad);
+      wv.removeEventListener("did-navigate-in-page", onLoad);
+      wv.removeEventListener("did-fail-load", onFail);
+      resolve(hit);
+    };
+    const onTitle = (e) => {
+      if (e.title && e.title.includes(token)) finish(true);
+    };
+    let loadSeen = false;
+    const onLoad = async () => {
+      if (loadSeen) return;
+      loadSeen = true;
+      if (!acted) {
+        acted = true;
+        try {
+          await wv.executeJavaScript(triggerScriptFor(
+            { ...job, alertPayload: job.payload }), true);
+        } catch (e) { /* halaman berubah saat submit: wajar */ }
+        setTimeout(() => finish(false), 2200);
+      } else {
+        setTimeout(() => finish(false), 1200);
+      }
+    };
+    const onFail = (e) => { if (e.isMainFrame && e.errorCode !== -3) {
+      setTimeout(() => finish(false), 800); } };
+    const timer = setTimeout(() => finish(false), 7000);
+    wv.addEventListener("page-title-updated", onTitle);
+    wv.addEventListener("did-finish-load", onLoad);
+    // hash-only navigation tidak memicu did-finish-load; dua sinyal ini
+    // mencegah job hash menunggu timeout penuh
+    wv.addEventListener("did-stop-loading", onLoad);
+    wv.addEventListener("did-navigate-in-page", onLoad);
+    wv.addEventListener("did-fail-load", onFail);
+    try {
+      // URL sama dengan job sebelumnya (form/input berulang): reload paksa
+      // agar event load tetap datang
+      if (wv.getURL && wv.getURL() === job.url) wv.reload();
+      else wv.src = job.url;
+    } catch (e) {
+      try { wv.src = job.url; } catch (e2) { finish(false); }
+    }
+  });
+}
+
+async function pumpInjectQueue() {
+  if (injecting) return;
+  injecting = true;
+  $("stopScanBtn").disabled = false;
+  let done = 0;
+  const total = injectQueue.length;
+  while (injectQueue.length) {
+    const { job, token } = injectQueue.shift();
+    done++;
+    setStatus("⚡ auto-inject " + done + "/" + total + ": " + job.label, true);
+    const hit = await runInjectJob(job, token);
+    if (hit) addInjectFinding(job, token);
+  }
+  injecting = false;
+  if (!scanning) $("stopScanBtn").disabled = true;
+  const hadTriggers = pendingTriggers.length > 0;
+  flushPendingTriggers();
+  if (!hadTriggers) {
+    setStatus(injectFindings.length
+      ? "auto-inject selesai — " + injectFindings.length +
+        " eksekusi XSS terkonfirmasi"
+      : "auto-inject selesai — tidak ada eksekusi terkonfirmasi di permukaan ini");
+  }
+}
+
+async function autoInjectTab(tab, force) {
+  if (!tab || !U.isScannableUrl(tab.url)) return;
+  const key = tab.url.split("#")[0];
+  if (!force && Date.now() - (injectedRecently.get(key) || 0) < 60000) return;
+  injectedRecently.set(key, Date.now());
+  let inv;
+  try {
+    inv = await detectSurface(tab);
+  } catch (e) {
+    logObs("deteksi permukaan gagal: " + e.message);
+    return;
+  }
+  const token = "HEMKELXSS" +
+    Math.random().toString(36).slice(2, 10).toUpperCase();
+  const jobs = U.planInjectJobs(inv, token);
+  renderSurface(inv, jobs.length);
+  logObs("permukaan " + inv.url + ": " + inv.queryParams.length +
+    " param query, " + inv.forms.length + " form, " +
+    inv.orphanInputs.length + " input yatim, " +
+    inv.linksWithParams.length + " link berparam -> " +
+    jobs.length + " job inject");
+  if (!$("autoInject").checked && !force) return;
+  autoTriggerCount = 0;
+  triggeredSurfaces.clear();
+  // token unik PER JOB: token sama untuk semua job membuat title tidak
+  // berubah pada eksekusi berikutnya (event hilang) dan payload marker
+  // tersimpan dari job sebelumnya bisa mengatribusi hit ke job yang salah
+  injectQueue.push(...jobs.map((job, i) => {
+    const jobToken = token + "J" + i;
+    const swap = (s) => (s || "").split(token).join(jobToken);
+    return { job: { ...job, payload: swap(job.payload),
+                    url: swap(job.url) }, token: jobToken };
+  }));
+  pumpInjectQueue();
 }
 
 // ------------------------------------------------------------------- tabs
@@ -423,6 +736,9 @@ function wireWebview(tab) {
         $("omnibox").value = tab.url;
         updateChrome(tab);
       }
+      // SPA route berubah: deteksi + inject ulang permukaan baru
+      clearTimeout(tab._injectTimer);
+      tab._injectTimer = setTimeout(() => autoInjectTab(tab), 900);
     }
   });
   wv.addEventListener("page-title-updated", (e) => {
@@ -439,6 +755,15 @@ function wireWebview(tab) {
     tab.loading = false;
     if (tab.id === activeTabId) updateChrome(tab);
     renderTabs();
+    // flow XSSTRON: halaman selesai dimuat -> deteksi semua permukaan
+    // -> auto-inject -> auto-trigger PoC bila eksekusi terkonfirmasi
+    if ($("autoInject").checked) autoInjectTab(tab);
+    else if (tab.id === activeTabId && U.isScannableUrl(tab.url)) {
+      detectSurface(tab)
+        .then((inv) => renderSurface(inv,
+          U.planInjectJobs(inv, "TOKEN").length))
+        .catch(() => {});
+    }
   });
   wv.addEventListener("did-fail-load", (e) => {
     if (e.errorCode === -3 || !e.isMainFrame) return; // aborted
@@ -506,6 +831,7 @@ $("scanBtn").onclick = () => {
 };
 $("stopScanBtn").onclick = async () => {
   scanQueue = [];
+  injectQueue = [];
   try { await api("/api/stop", { method: "POST", body: "{}" }); } catch (e) {}
   setStatus("menghentikan scan…", true);
 };
@@ -545,8 +871,22 @@ $("massBtn").onclick = () => {
 };
 $("clearFindingsBtn").onclick = () => {
   lastFindingCount = 0;
-  renderFindings([]);
-  $("badge").hidden = true;
+  backendFindings = [];
+  injectFindings = [];
+  renderAllFindings();
+};
+$("surfaceRefreshBtn").onclick = async () => {
+  const t = activeTab();
+  if (!t || !U.isScannableUrl(t.url)) return setStatus("buka halaman dulu");
+  const inv = await detectSurface(t);
+  renderSurface(inv, U.planInjectJobs(inv, "TOKEN").length);
+  setStatus("permukaan terdeteksi: " + inv.queryParams.length +
+    " param, " + inv.forms.length + " form, " +
+    inv.orphanInputs.length + " input yatim");
+};
+$("injectNowBtn").onclick = () => {
+  const t = activeTab();
+  if (t) { switchSide("findings"); autoInjectTab(t, true); }
 };
 $("clearHistoryBtn").onclick = () => {
   history.length = 0;
@@ -562,7 +902,8 @@ $("blindCheckBtn").onclick = async () => {
       body: JSON.stringify({ job: jobId, blind_admin_url: admin,
         blind_admin_token: $("setBlindToken").value }) });
     lastFindingCount = s.findings.length;
-    renderFindings(s.findings);
+    backendFindings = s.findings;
+    renderAllFindings();
     setStatus(s.upgraded
       ? "blind terkonfirmasi: " + s.upgraded + " finding naik verdict"
       : "belum ada hit callback untuk token scan ini");

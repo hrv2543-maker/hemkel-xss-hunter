@@ -29,6 +29,12 @@
   <label class="chk" title="Scan otomatis setiap navigasi + POST form yang tertangkap">
     <input type="checkbox" id="autoScan" checked> auto-scan
   </label>
+  <label class="chk" title="Deteksi parameter, DOM hash, form, dan input field di halaman aktif lalu inject payload marker di webview tersembunyi; eksekusi JS terkonfirmasi via perubahan title">
+    <input type="checkbox" id="autoInject" checked> ⚡ auto-inject
+  </label>
+  <label class="chk" title="Begitu eksekusi terkonfirmasi, langsung picu XSS alert di window PoC otomatis seperti XSSTRON — tanpa bukti manual">
+    <input type="checkbox" id="autoTrigger" checked> 💥 auto-trigger PoC
+  </label>
   <button id="scanBtn" class="primary" title="Scan halaman aktif sekarang">◎ Scan</button>
   <button id="stopScanBtn" class="danger" disabled>Stop</button>
   <button id="findingsToggle" title="Panel temuan">
@@ -75,6 +81,7 @@
   <aside id="sidebar">
     <div id="sideTabs">
       <button class="sideTab on" data-side="findings">🎯 Findings</button>
+      <button class="sideTab" data-side="surface">🧭 Surface</button>
       <button class="sideTab" data-side="mass">📋 Mass</button>
       <button class="sideTab" data-side="settings">⚙️ Settings</button>
       <button class="sideTab" data-side="history">🕘 History</button>
@@ -94,6 +101,18 @@
         dengan auto-scan aktif, halaman + form POST yang kamu submit
         langsung diuji dan hasilnya muncul di sini.</p>
       </div>
+    </section>
+
+    <section class="sidePanel" id="side-surface">
+      <div class="row">
+        <button id="surfaceRefreshBtn">↻ Deteksi ulang halaman aktif</button>
+        <button id="injectNowBtn" class="primary">⚡ Inject sekarang</button>
+      </div>
+      <div id="surfaceList"><p class="empty">Permukaan injeksi halaman aktif
+      muncul di sini: parameter query, DOM hash, form + input field,
+      input tanpa form, contenteditable, link berparameter, dan indikasi
+      sink DOM. Dengan ⚡ auto-inject aktif, semuanya langsung diuji
+      payload marker di webview tersembunyi.</p></div>
     </section>
 
     <section class="sidePanel" id="side-mass">
