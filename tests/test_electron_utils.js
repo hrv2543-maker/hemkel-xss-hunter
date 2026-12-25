@@ -39,17 +39,20 @@ assert.strictEqual(U.verdictKind("REFLECTION-CONFIRMED"), "refl");
 
 // auto-inject: payload marker + perencanaan job dari inventory DOM
 const payloads = U.markerPayloads("HEMKELXSSABC123");
-// regresi false positive Kagi: query dipantulkan ke <title> sebagai teks,
-// jadi payload TIDAK boleh mengandung token utuh di mana pun
+// regresi false positive Kagi/Kagi Maps: query dipantulkan ke <title>/
+// search history sebagai teks, bahkan dinormalisasi (quote/plus dibuang
+// sehingga potongan token tersambung). Payload marker karena itu hanya
+// berisi kode karakter: tidak mengandung token, potongannya, maupun
+// substring "HEMKEL" sama sekali.
 for (const p of payloads) {
-  assert.ok(!p.payload.includes("HEMKELXSSABC123"),
-    "payload " + p.name + " mengandung token utuh: " + p.payload);
-  assert.ok(!p.payload.includes("HEMKELXSSABC123".slice(0, 12)) ||
-            p.payload.includes("'+'"),
-    "payload " + p.name + " harus memecah token via concatenation");
+  assert.ok(!p.payload.includes("HEMKEL"),
+    "payload " + p.name + " mengandung substring token: " + p.payload);
+  const normalized = p.payload.replace(/['"+]/g, "");
+  assert.ok(!normalized.includes("HEMKELXSSABC123"),
+    "payload " + p.name + " ternormalisasi merekonstruksi token");
 }
 // simulasi title hasil pantulan teks payload != token; hasil eksekusi = token
-const reflectedTitle = payloads[0].payload + " - Search";
+const reflectedTitle = payloads[0].payload.replace(/['"+]/g, "") + " - Maps";
 assert.ok(!reflectedTitle.includes("HEMKELXSSABC123"));
 const setExpr = payloads[0].payload.match(/document\.title=(.+?)"/)[1];
 assert.strictEqual(eval(setExpr), "HEMKELXSSABC123");
@@ -87,22 +90,23 @@ const jobs = U.planInjectJobs({
 }, "HEMKELXSSABC123");
 const kinds = {};
 for (const j of jobs) kinds[j.kind] = (kinds[j.kind] || 0) + 1;
-assert.strictEqual(kinds.hash, 3, JSON.stringify(kinds));
-assert.strictEqual(kinds.query, 3);
-assert.strictEqual(kinds.form, 2); // hanya field name, login+logout skip
-assert.strictEqual(kinds.orphan, 2); // api_key skip
-assert.strictEqual(kinds.link, 1); // dedupe link sama
+assert.strictEqual(kinds.hash, 7, JSON.stringify(kinds));
+assert.strictEqual(kinds.query, 7);
+assert.strictEqual(kinds.form, 5); // hanya field name, login+logout skip
+assert.strictEqual(kinds.orphan, 6); // 2 input x 3 payload, api_key skip
+assert.strictEqual(kinds.link, 2); // dedupe link sama, html+base64
 assert.ok(jobs.every((j) => !j.payload.includes("alert(")),
   "payload marker tidak boleh alert (memblokir)");
 assert.ok(jobs.filter((j) => j.pocUrl)
-  .every((j) => decodeURIComponent(j.pocUrl).includes("alert(")));
+  .every((j) => decodeURIComponent(j.pocUrl).includes("alert(") ||
+    decodeURIComponent(j.pocUrl).includes("atob(")));
 
 // retokenize per job: payload+URL dibangun ulang dengan token baru terpecah
 for (const job of jobs) {
   const re = U.retokenizeJob(job, "HEMKELXSSZZZ999J7");
   assert.ok(!re.payload.includes("HEMKELXSSZZZ999J7"),
     "retokenized payload mengandung token utuh");
-  const expr = re.payload.match(/document\.title=(.+?)(?:"|;|\})/);
+  const expr = re.payload.match(/document\.title=(String\.fromCharCode\([\d,]+\))/);
   if (expr) assert.strictEqual(eval(expr[1]), "HEMKELXSSZZZ999J7",
     "eksekusi payload retokenized harus menghasilkan token job");
   if (job.kind === "query" || job.kind === "link" || job.kind === "hash") {
@@ -149,7 +153,7 @@ assert.ok(deepJobs.some((j) => j.kind === "hidden" && j.param === "debug"),
   "hidden param hasil mining harus diuji");
 assert.ok(deepJobs.filter((j) => j.kind === "hidden").length >= 20,
   "wordlist hidden parameter harus jalan");
-assert.ok(deepJobs.length <= 120, "cap deep jobs");
+assert.ok(deepJobs.length <= 160, "cap deep jobs");
 // retokenize semua kind deep: payload tidak mengandung token utuh,
 // URL query/path dibangun ulang dengan token job
 for (const job of deepJobs) {
@@ -162,3 +166,21 @@ for (const job of deepJobs) {
 }
 console.log("deep crawl jobs:", deepJobs.length,
   [...deepKinds].join(","));
+
+// payload agresif base64/unik: decode harus menghasilkan set/alert persis
+const b64 = U.markerPayloads("HEMKELXSSABC123")
+  .find((x) => x.name === "base64-eval");
+assert.ok(b64, "payload base64-eval hilang");
+const b64Body = b64.payload.match(/atob\('([A-Za-z0-9+/=]+)'\)/)[1];
+assert.ok(Buffer.from(b64Body, "base64").toString()
+  .startsWith("document.title=String.fromCharCode("));
+const b64Alert = b64.alertPayload.match(/atob\('([A-Za-z0-9+/=]+)'\)/)[1];
+assert.strictEqual(Buffer.from(b64Alert, "base64").toString(),
+  "alert('HEMKEL-XSS')");
+for (const name of ["details-ontoggle", "autofocus-input", "svg-animate",
+    "video-onerror", "math-mxss", "iframe-srcdoc", "data-uri-object",
+    "base64-img"]) {
+  assert.ok(U.markerPayloads("HEMKELXSSABC123")
+    .some((x) => x.name === name), "payload unik hilang: " + name);
+}
+console.log("aggressive payloads: base64 + unik PASS");
