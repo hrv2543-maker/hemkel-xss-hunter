@@ -1,0 +1,16 @@
+// Jembatan sempit renderer <-> main. Renderer tidak dapat akses Node,
+// hanya fungsi-fungsi ini.
+"use strict";
+const { contextBridge, ipcRenderer } = require("electron");
+
+contextBridge.exposeInMainWorld("hemkel", {
+  backendInfo: () => ipcRenderer.invoke("backend-info"),
+  restartBackend: () => ipcRenderer.invoke("restart-backend"),
+  openPoc: (url) => ipcRenderer.invoke("open-poc", url),
+  openExternal: (url) => ipcRenderer.invoke("open-external", url),
+  clearSession: () => ipcRenderer.invoke("clear-session"),
+  setProxy: (rules) => ipcRenderer.invoke("set-proxy", rules),
+  onCapturedPost: (handler) => {
+    ipcRenderer.on("captured-post", (_event, data) => handler(data));
+  },
+});

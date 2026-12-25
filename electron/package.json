@@ -1,0 +1,1 @@
+{"description":"HEMKEL XSS Hunter — full GUI browser ala XSSTRON (Electron + engine Python)","devDependencies":{"electron":"^33.0.0"},"main":"main.js","name":"hemkel-xss-hunter-gui","private":true,"scripts":{"check":"node --check main.js && node --check preload.js && node --check renderer/app.js && node --check lib/utils.js","start":"electron ."},"version":"2.2.0"}

@@ -1,0 +1,226 @@
+// HEMKEL XSS Hunter — full GUI browser ala XSSTRON (Electron).
+// Jendela browser sungguhan (Chromium webview, sesi/cookie/storage normal,
+// tanpa masalah iframe/CSP preview) + sidebar temuan live dari engine
+// Python yang sama (gui.py dijalankan sebagai backend lokal ber-token).
+// Keamanan: renderer tanpa nodeIntegration, preload sempit, guest webview
+// sandboxed tanpa Node, PoC dibuka di window sandboxed sesi yang sama.
+"use strict";
+
+const { app, BrowserWindow, ipcMain, session, shell, dialog, Menu } =
+  require("electron");
+const { spawn } = require("child_process");
+const fs = require("fs");
+const path = require("path");
+
+const TOOL_ROOT = path.resolve(__dirname, "..");
+const PARTITION = "persist:hemkel-xss";
+let mainWindow = null;
+let backend = null; // {proc, baseUrl, token}
+let backendError = "";
+
+function pythonCandidates() {
+  const fromEnv = process.env.HEMKEL_PYTHON;
+  const list = fromEnv ? [fromEnv] : [];
+  if (process.platform === "win32") list.push("py", "python", "python3");
+  else list.push("python3", "python");
+  return list;
+}
+
+function startBackend() {
+  return new Promise((resolve) => {
+    const guiPy = path.join(TOOL_ROOT, "gui.py");
+    if (!fs.existsSync(guiPy)) {
+      backendError = "gui.py tidak ditemukan di " + TOOL_ROOT;
+      return resolve(null);
+    }
+    const candidates = pythonCandidates();
+    let index = 0;
+    const tryNext = () => {
+      if (index >= candidates.length) {
+        backendError =
+          "Python tidak ditemukan. Install Python 3.10+ atau set env " +
+          "HEMKEL_PYTHON ke path python.exe, lalu restart GUI.";
+        return resolve(null);
+      }
+      const cmd = candidates[index++];
+      const args = cmd === "py"
+        ? ["-3", guiPy, "--port", "0", "--no-open"]
+        : [guiPy, "--port", "0", "--no-open"];
+      let proc;
+      try {
+        proc = spawn(cmd, args, { cwd: TOOL_ROOT, windowsHide: true });
+      } catch (e) {
+        return tryNext();
+      }
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) { settled = true; try { proc.kill(); } catch (e) {} tryNext(); }
+      }, 12000);
+      let buffer = "";
+      proc.stdout.on("data", (chunk) => {
+        buffer += chunk.toString();
+        const m = buffer.match(/http:\/\/127\.0\.0\.1:(\d+)\/\?token=([a-f0-9]+)/);
+        if (m && !settled) {
+          settled = true;
+          clearTimeout(timer);
+          backend = { proc, baseUrl: `http://127.0.0.1:${m[1]}`,
+                      token: m[2] };
+          resolve(backend);
+        }
+      });
+      proc.stderr.on("data", (chunk) => {
+        buffer += chunk.toString();
+      });
+      proc.on("error", () => {
+        if (!settled) { settled = true; clearTimeout(timer); tryNext(); }
+      });
+      proc.on("exit", (code) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          backendError = `backend Python keluar (kode ${code}): ` +
+            buffer.slice(-400);
+          tryNext();
+        }
+      });
+    };
+    tryNext();
+  });
+}
+
+function stopBackend() {
+  if (backend && backend.proc && !backend.proc.killed) {
+    try { backend.proc.kill(); } catch (e) {}
+  }
+  backend = null;
+}
+
+// Tangkap POST form (urlencoded) dari guest untuk auto-scan POST seperti
+// XSSTRON. Body diteruskan ke renderer; renderer yang menyaring field
+// sensitif (password/token => dibuang) sebelum scan. Tidak dicatat ke disk.
+function installPostCapture() {
+  const ses = session.fromPartition(PARTITION);
+  ses.webRequest.onBeforeRequest(
+    { urls: ["http://*/*", "https://*/*"] },
+    (details, callback) => {
+      try {
+        if (details.method === "POST" && details.uploadData &&
+            mainWindow && !mainWindow.isDestroyed()) {
+          const parts = [];
+          for (const part of details.uploadData) {
+            if (part.bytes) parts.push(Buffer.from(part.bytes).toString("utf8"));
+          }
+          const body = parts.join("");
+          const looksUrlencoded =
+            /^[^=&\s]+=[^&]*(&[^=&\s]+=[^&]*)*$/.test(body);
+          if (body && body.length <= 8192 && looksUrlencoded) {
+            mainWindow.webContents.send("captured-post",
+              { url: details.url, body });
+          }
+        }
+      } catch (e) { /* capture tidak boleh mengganggu browsing */ }
+      callback({});
+    });
+}
+
+function createMainWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1440, height: 900, minWidth: 980, minHeight: 620,
+    backgroundColor: "#0d1117",
+    title: "HEMKEL XSS Hunter",
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webviewTag: true,
+    },
+  });
+  Menu.setApplicationMenu(null);
+  mainWindow.loadFile(path.join(__dirname, "renderer", "index.html"));
+  mainWindow.on("closed", () => { mainWindow = null; });
+  // link target=_blank dari UI sendiri -> browser sistem, bukan window Node
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    return { action: "deny" };
+  });
+}
+
+function openPocWindow(url) {
+  if (!/^https?:\/\//i.test(String(url || ""))) return false;
+  const win = new BrowserWindow({
+    width: 1100, height: 760,
+    title: "PoC — " + url,
+    autoHideMenuBar: true,
+    webPreferences: {
+      partition: PARTITION,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  win.loadURL(url);
+  return true;
+}
+
+ipcMain.handle("backend-info", () => ({
+  baseUrl: backend ? backend.baseUrl : "",
+  token: backend ? backend.token : "",
+  error: backendError,
+  toolRoot: TOOL_ROOT,
+  appVersion: app.getVersion(),
+}));
+ipcMain.handle("open-poc", (_e, url) => openPocWindow(url));
+ipcMain.handle("open-external", (_e, url) => {
+  if (/^https?:\/\//i.test(String(url || ""))) shell.openExternal(url);
+  return true;
+});
+ipcMain.handle("clear-session", async () => {
+  const ses = session.fromPartition(PARTITION);
+  await ses.clearCache();
+  await ses.clearStorageData({
+    storages: ["cookies", "localstorage", "sessionstorage",
+               "indexdb", "serviceworkers", "cachestorage"],
+  });
+  return true;
+});
+ipcMain.handle("set-proxy", async (_e, proxyRules) => {
+  const ses = session.fromPartition(PARTITION);
+  const rules = String(proxyRules || "").trim();
+  if (rules && !/^[a-z0-9.\-_:;,= /]+$/i.test(rules)) {
+    throw new Error("format proxy tidak valid");
+  }
+  await ses.setProxy(rules ? { proxyRules: rules } : { mode: "direct" });
+  return true;
+});
+ipcMain.handle("restart-backend", async () => {
+  stopBackend();
+  backendError = "";
+  await startBackend();
+  return { baseUrl: backend ? backend.baseUrl : "",
+           token: backend ? backend.token : "", error: backendError };
+});
+
+app.whenReady().then(async () => {
+  installPostCapture();
+  await startBackend();
+  createMainWindow();
+  if (backendError) {
+    dialog.showMessageBox(mainWindow, {
+      type: "warning",
+      title: "Backend scanner tidak jalan",
+      message: "Browser GUI tetap bisa dipakai, tapi scanning nonaktif.",
+      detail: backendError,
+    }).catch(() => {});
+  }
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
+  });
+});
+
+app.on("window-all-closed", () => {
+  stopBackend();
+  if (process.platform !== "darwin") app.quit();
+});
+app.on("before-quit", stopBackend);
