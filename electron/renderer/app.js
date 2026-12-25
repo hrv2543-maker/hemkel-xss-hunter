@@ -16,6 +16,7 @@ let pollTimer = null;
 let lastFindingCount = -1;
 let scanQueue = [];
 let scanning = false;
+let suppressFindingsForJob = null;
 const scannedRecently = new Map(); // url+post -> timestamp (anti scan dobel)
 // auto-inject (deteksi parameter/DOM/input lalu inject payload marker)
 let backendFindings = [];
@@ -91,12 +92,21 @@ function scannerSettings() {
   };
 }
 
-async function startScan(urls, postData) {
+async function startScan(urls, postData, opts) {
+  const force = !!(opts && opts.force);
   const key = urls.join("|") + "||" + (postData || "");
   const now = Date.now();
-  if (now - (scannedRecently.get(key) || 0) < 15000) return;
+  // dedupe 15 detik hanya untuk auto-scan; klik manual Mass/Scan
+  // tidak boleh ditelan diam-diam
+  if (!force && now - (scannedRecently.get(key) || 0) < 15000) return;
   scannedRecently.set(key, now);
-  scanQueue.push({ urls, postData });
+  if (force) scanQueue.unshift({ urls, postData });
+  else scanQueue.push({ urls, postData });
+  if (scanning) {
+    setStatus((urls.length > 1 ? "mass scan " + urls.length + " URL" :
+      "scan " + urls[0]) + " antri — menunggu scan berjalan selesai");
+    logObs("scan antri (" + urls.length + " URL): " + urls.join(", "));
+  }
   pumpScanQueue();
 }
 
@@ -107,10 +117,21 @@ async function pumpScanQueue() {
   try {
     setStatus("scanning " + urls.join(", "), true);
     const body = Object.assign({ urls }, scannerSettings());
+    if (urls.length > 1) {
+      // mass maks 50 URL: budget request/halaman diskalakan agar URL
+      // terakhir tidak kehabisan budget sebelum sempat diuji
+      body.max_requests = Math.max(body.max_requests || 0,
+        Math.min(5000, urls.length * 150));
+      body.max_pages = Math.max(body.max_pages || 0,
+        Math.min(200, urls.length * 6));
+      logObs("mass scan " + urls.length + " URL · budget request " +
+        body.max_requests + " · maks halaman " + body.max_pages);
+    }
     if (postData) body.post_data = postData;
     const r = await api("/api/scan", { method: "POST", body: JSON.stringify(body) });
     $("setLoginPass").value = "";
     jobId = r.job;
+    suppressFindingsForJob = null;
     lastFindingCount = -1;
     $("stopScanBtn").disabled = false;
     ["dlMd", "dlJson", "dlHtml"].forEach((id) => { $(id).disabled = true; });
@@ -132,7 +153,8 @@ function pollUntilDone() {
       try {
         const s = await api("/api/status?job=" + encodeURIComponent(jobId));
         renderStatus(s);
-        if (s.findings.length !== lastFindingCount || s.state !== "running") {
+        if (jobId !== suppressFindingsForJob &&
+            (s.findings.length !== lastFindingCount || s.state !== "running")) {
           const grew = s.findings.length > Math.max(lastFindingCount, 0);
           lastFindingCount = s.findings.length;
           backendFindings = s.findings;
@@ -171,15 +193,22 @@ function renderStatus(s) {
      "BLIND-RENDER-CONFIRMED"].includes(f.verdict)).length;
   const blind = s.findings.filter((f) => f.verdict === "BLIND-SENT").length;
   const dom = s.findings.filter((f) => f.verdict === "DOM-INDICATION").length;
-  setStatus(s.state === "running"
-    ? "scanning " + s.targets.join(", ")
-    : s.state + (s.error ? ": " + s.error : ""), s.state === "running");
+  if (!injecting) {
+    setStatus(s.state === "running"
+      ? "scanning " + s.targets.length + " URL: " + s.targets.join(", ")
+      : s.state === "done"
+        ? "scan selesai · confirmed " + conf + " · blind-sent " + blind +
+          " · DOM " + dom
+        : s.state + (s.error ? ": " + s.error : ""),
+      s.state === "running");
+  }
   $("stCounts").textContent =
     `halaman ${s.pages} · parameter ${s.params_done}/${s.params_total} · ` +
     `request ${s.requests} · confirmed ${conf} · blind-sent ${blind} · DOM ${dom}` +
     (s.login && s.login !== "tidak diminta" ? " · login: " + s.login : "");
   const badge = $("badge");
-  const total = s.findings.length + injectFindings.length;
+  const total = (jobId === suppressFindingsForJob ? 0 : s.findings.length) +
+    injectFindings.length;
   badge.textContent = total;
   badge.hidden = !total;
 }
@@ -1047,7 +1076,7 @@ $("scanBtn").onclick = () => {
   const t = activeTab();
   if (t && U.isScannableUrl(t.url)) {
     scannedRecently.delete(t.url + "||");
-    startScan([t.url]);
+    startScan([t.url], undefined, { force: true });
   } else setStatus("buka halaman http/https dulu untuk di-scan");
 };
 $("stopScanBtn").onclick = async () => {
@@ -1081,20 +1110,29 @@ document.querySelectorAll(".sideTab").forEach((t) => {
 });
 
 $("massBtn").onclick = () => {
-  const urls = $("massText").value.split("\n").map((s) => s.trim())
-    .filter(Boolean)
+  const lines = $("massText").value.split("\n").map((s) => s.trim())
+    .filter(Boolean);
+  const urls = [...new Set(lines
     .map((s) => U.normalizeOmnibox(s, $("setEngine").value))
-    .filter((u) => U.isScannableUrl(u))
-    .slice(0, 50);
-  if (!urls.length) return setStatus("isi URL mass scan dulu");
+    .filter((u) => U.isScannableUrl(u)))].slice(0, 50);
+  if (!urls.length) return setStatus("isi URL mass scan dulu (maks 50, satu per baris)");
+  if (lines.length > 50) {
+    logObs("mass: " + lines.length + " baris, dipotong ke maks 50 URL");
+  }
+  setStatus("mass scan " + urls.length + " URL dimulai…");
   switchSide("findings");
-  startScan(urls);
+  startScan(urls, undefined, { force: true });
 };
 $("clearFindingsBtn").onclick = () => {
+  // poll scan yang masih jalan tidak boleh menghidupkan lagi kartu
+  // yang baru dibersihkan; findings job berikutnya tetap tampil normal
+  suppressFindingsForJob = jobId;
   lastFindingCount = 0;
   backendFindings = [];
   injectFindings = [];
+  pendingTriggers = [];
   renderAllFindings();
+  setStatus("findings dibersihkan");
 };
 $("surfaceRefreshBtn").onclick = async () => {
   const t = activeTab();
