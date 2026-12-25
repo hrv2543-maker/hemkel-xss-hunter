@@ -1,0 +1,200 @@
+# HEMKEL XSS Hunter v2.1
+
+Scanner XSS context-aware + GUI ala [XSSTRON](https://github.com/RenwaX23/XSSTRON),
+dibangun ulang tanpa Electron usang. Python **stdlib-only**: jalan di
+Windows / Linux / macOS tanpa `pip install` (Playwright hanya untuk mode
+verifikasi browser opsional).
+
+> Hanya untuk target dalam scope izin ujimu (program bug bounty / lab sendiri).
+> Payload benign `alert/confirm(token)`; blind callback hanya mencatat
+> token/domain/title — **tidak mencuri cookie/data**.
+
+## Fitur
+
+- **Reflected/stored XSS** GET, POST form, **JSON body API** (semua leaf
+  nested/list diuji, method POST/PUT/PATCH), dan **via header**
+  (User-Agent, Referer, X-Forwarded-For/Host, X-Original-URL,
+  Accept-Language, + header custom).
+- **Probe konteks** sebelum payload: HTML text, atribut quoted/unquoted,
+  href, JS string/code/template/comment, HTML comment, textarea/title/style,
+  JSON value. Karakter breakout yang ter-encode = bukan finding.
+- **Bypass WAF/filter agresif** (`--waf-bypass`): varian tag/event
+  (details/ontoggle, select/input autofocus, svg animate, video/audio,
+  mXSS math/style, iframe srcdoc), case/slash/tab separator,
+  confirm/backtick, entity parens, javascript: URI obfuscation,
+  data: URI, JS comment/concat/unicode-escape/Function constructor,
+  dan **double-encoding** untuk sink yang decode dua kali.
+- **Polyglot** multi-konteks (`--polyglot`) dan **payload custom**
+  (`--payload` / `--payload-file` / textarea GUI, placeholder `{TOKEN}`).
+  Polyglot/custom wajib terefleksi verbatim agar jadi finding (anti
+  false-positive dari refleksi ter-escape).
+- **Blind XSS** (`--blind-url`): payload script-callback + img beacon per
+  parameter/header yang belum terkonfirmasi, **callback server bawaan**
+  (`blind-server`), cek hit otomatis (`--blind-admin-url` + `--blind-wait`)
+  atau manual dari GUI. Script hit = eksekusi JS terbukti
+  (`BLIND-CONFIRMED`), img hit saja = render terbukti
+  (`BLIND-RENDER-CONFIRMED`), belum ada hit = `BLIND-SENT` (bukan finding).
+- **Login otomatis** akun test sendiri (`--login-url` + kredensial via env):
+  form + CSRF hidden field diambil otomatis, sesi cookie dipakai crawl/scan.
+  Captcha/MFA **tidak** di-bypass — dilaporkan terblokir, pakai cookie env.
+  Form login tidak diinjeksi (anti lockout), field CSRF dilewati.
+- **DOM diperkuat**: 14 source (location.*, document.URL/referrer/cookie,
+  window.name, postMessage event.data, local/sessionStorage,
+  URLSearchParams, history.state) × 23 sink (innerHTML/outerHTML,
+  document.write, insertAdjacentHTML, eval, Function, setTimeout string,
+  srcdoc, jQuery html/append/$(), createContextualFragment, DOMParser,
+  setAttribute href/src/on*, location assignment/assign, window.open,
+  React dangerouslySetInnerHTML, Vue v-html, Svelte {@html},
+  Angular [innerHTML]/bypassSecurityTrust) dengan **confidence**
+  high (source/tainted-var langsung masuk sink) / medium / low,
+  deteksi sanitizer (DOMPurify dll) yang menurunkan confidence,
+  postMessage tanpa origin check, dan discovery endpoint API dari JS
+  (fetch/axios/ajax/XHR) sebagai kandidat `--json`.
+- **GUI lokal ala XSSTRON** (`gui.py`): address bar, back/forward/reload,
+  auto-scan saat browse, tab Findings/Mass/Settings/Log, temuan live +
+  tombol Buka/Preview PoC, Stop, download laporan, cek callback blind.
+  **Preview otomatis**: backend cek `X-Frame-Options`/CSP `frame-ancestors`;
+  bila framing diizinkan halaman dimuat langsung seperti browser normal
+  (CSS/JS/cookie/storage jalan), bila diblokir backend fetch HTML dan
+  menyajikannya sebagai dokumen preview terpisah ber-CSP longgar +
+  sandbox origin-opaque + tiket sekali pakai (token GUI tidak masuk URL
+  preview) sehingga CSS/JS eksternal tetap termuat. Plus mode
+  langsung/proxy manual, lebar device (mobile/tablet/desktop), dan zoom.
+- Laporan `report.md` / `report.json` / `report.html` (payload di-escape),
+  evidence teknik/encoding/snippet, reproduksi URL PoC / curl form/JSON/header.
+  Kredensial, cookie, dan token admin tidak pernah masuk laporan/status.
+
+## Verdict
+
+| Verdict | Arti |
+|---|---|
+| `EXECUTION-CONFIRMED` | Alert benar-benar muncul di headless Chromium |
+| `BLIND-CONFIRMED` | Callback hit dari eksekusi JS (script/fetch) |
+| `BLIND-RENDER-CONFIRMED` | Callback hit img saja (render HTML terbukti) |
+| `REFLECTION-CONFIRMED` | Payload verbatim/varian utuh di konteks executable |
+| `BLIND-SENT` | Payload blind terkirim, **menunggu callback — bukan finding** |
+| `DOM-INDICATION` | Source×sink statis + confidence; buktikan manual |
+| Observasi | Ter-encode/terfilter/endpoint 404 — bukan finding |
+
+## GUI
+
+```bash
+python3 lab/vulnerable_lab.py 8765   # terminal 1 (login lab: admin/labpass)
+python3 xss_hunter.py blind-server   # terminal 2 (opsional, untuk blind)
+python3 gui.py                       # terminal 3, browser terbuka otomatis
+```
+
+Di GUI buka `http://127.0.0.1:8765/`, aktifkan di Settings sesuai kebutuhan:
+bypass WAF + polyglot (default on), header XSS, payload custom, template
+JSON, login otomatis, blind callback `http://127.0.0.1:8890` + admin URL
+sama + token dari terminal blind-server.
+
+Keamanan GUI: bind `127.0.0.1` saja, token acak per-run wajib di semua API,
+Host allowlist anti DNS-rebinding, Origin check anti CSRF, CSP ketat, data
+temuan dirender via `textContent`. URL ber-token di terminal = kunci akses,
+jangan dibagikan. Preview proxy hanya GET HTML maks 2MB; cookie preview
+hanya diteruskan ke target bila kamu mengisinya.
+
+## CLI
+
+```bash
+# dasar + agresif
+python3 xss_hunter.py https://target.example/ --waf-bypass --polyglot --header-xss
+
+# payload custom
+python3 xss_hunter.py "https://target.example/search?q=x" \
+  --payload '<details open ontoggle=confirm(`{TOKEN}`)>' \
+  --payload-file payloads.txt
+
+# JSON API (template diterapkan ke semua URL target — arahkan ke endpoint API)
+python3 xss_hunter.py https://target.example/api/search \
+  --json '{"q":"test","user":{"name":"x"}}' --json-method POST
+
+# login otomatis (kredensial via env, bukan argumen)
+HEMKEL_XSS_USER=akun-test HEMKEL_XSS_PASS='...' \
+python3 xss_hunter.py https://target.example/dashboard \
+  --login-url https://target.example/login --login-success-text dashboard
+
+# blind XSS: jalankan callback, lalu scan dengan callback + cek hit
+python3 xss_hunter.py blind-server --port 8890
+HEMKEL_BLIND_ADMIN_TOKEN='<token dari blind-server>' \
+python3 xss_hunter.py https://target.example/ --header-xss \
+  --blind-url http://127.0.0.1:8890 \
+  --blind-admin-url http://127.0.0.1:8890 --blind-wait 30
+```
+
+Untuk target internet, callback harus bisa dijangkau browser admin/korban:
+jalankan blind-server di belakang domain/tunnel HTTPS milikmu dan pakai URL
+publik itu di `--blind-url` (template `{TOKEN}` juga didukung untuk layanan
+callback lain, mis. `https://cb.example/c/{TOKEN}.js`). Admin token `/hits`
+jangan dibagikan; blind-server default bind `127.0.0.1`.
+
+Opsi lain: `--scope`, `--depth`, `--max-pages`, `--max-requests` (budget;
+mode agresif butuh budget lebih besar), `--delay`, `--header`, `--data`,
+`--param`, `--no-crawl`, `--cookie-env`, `--browser`, `--insecure`.
+Exit code `1` bila ada finding terkonfirmasi (BLIND-SENT saja = `0`).
+
+## Auto-update
+
+Tool tidak menelepon server siapa pun secara bawaan. Auto-update aktif
+setelah kamu menunjuk URL `update.json` di hosting pilihanmu (paling mudah
+GitHub Releases):
+
+1. Buat rilis bertanda tangan (di mesin pembuat rilis, private key tidak
+   pernah masuk paket tool):
+   ```bash
+   HEMKEL_XSS_SIGNING_KEY=/path/private.key python3 make_release.py \
+     --zip-url https://github.com/USER/REPO/releases/latest/download/hemkel-xss.zip \
+     --notes "catatan rilis"
+   ```
+2. Upload `dist/hemkel-xss.zip` + `dist/update.json` sebagai asset release.
+3. Di tool: GUI Settings → Auto-update → isi
+   `https://github.com/USER/REPO/releases/latest/download/update.json`,
+   atau CLI:
+   ```bash
+   python3 xss_hunter.py --update-url https://.../update.json
+   python3 xss_hunter.py --check-update    # exit 2 bila ada versi baru
+   python3 xss_hunter.py --self-update
+   python3 xss_hunter.py --rollback        # kembali ke backup sebelum update
+   ```
+
+GUI mengecek otomatis saat dibuka (bisa dimatikan) dan menampilkan
+notifikasi + tombol **Update sekarang**; auto-apply hanya bila kamu
+mengaktifkannya sendiri. Setiap update wajib lolos verifikasi tanda tangan
+Ed25519 (public key tertanam di `updater.py`) + SHA-256 zip + allowlist
+file — manifest/zip yang diubah pihak lain ditolak, file lama di-backup
+ke `.update-backup/`, konfigurasi update-mu tidak tertimpa. Setelah update
+terpasang, restart GUI/CLI. HTTPS wajib (http hanya localhost untuk tes).
+
+## Batasan jujur
+
+- Mode `--browser` belum teruji end-to-end di VM pembuat (download Chromium
+  gagal); jalur fallback teruji. Uji pertama lawan lab lokal. Tanpa browser,
+  CSP ketat bisa memblokir payload yang terefleksi.
+- Blind hanya terkonfirmasi bila callback benar-benar kena hit; payload
+  blind juga dikirim ke parameter yang refleksinya ter-encode (render admin
+  bisa beda encoding) — `BLIND-SENT` di endpoint aman itu noise yang
+  disengaja, bukan klaim finding.
+- Login otomatis: form HTML standar saja. SSO/OAuth, captcha, MFA, dan
+  login JSON API belum didukung (pakai cookie env).
+- Preview proxy bukan browser penuh: interaksi lanjutan, POST navigation,
+  dan resource yang butuh sesi login scanner tidak ikut; mode langsung
+  tetap tersedia. Bukan Electron.
+- DOM masih analisis statis (taint sederhana satu script), bukan eksekusi
+  SPA; confidence bukan bukti. Stored XSS dicek di halaman form/action +
+  jalur blind, bukan seluruh aplikasi.
+- Multipart/file upload dan header injection ke backend lain belum diuji.
+  Klasifikasi konteks aproksimasi state-machine, bukan parser browser penuh.
+
+## Tes
+
+```bash
+python3 -m unittest discover -s tests -v   # 39 tes
+```
+
+Lab (`lab/vulnerable_lab.py`, login `admin/labpass`) menyediakan permukaan
+rentan HTML/atribut/href/JS/comment/textarea/POST stored, WAF keyword,
+double-decode, JSON API, login+dashboard, header echo, blind comment +
+admin log, DOM postMessage/jQuery/storage, plus kontrol aman
+(`/safe`, `/attr-safe`, `/api/safe`, `/dom-safe`) yang harus **tidak**
+jadi finding terkonfirmasi — termasuk di mode agresif penuh.
