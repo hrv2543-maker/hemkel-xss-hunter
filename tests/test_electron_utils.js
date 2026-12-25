@@ -112,3 +112,53 @@ for (const job of jobs) {
 }
 
 console.log("electron utils: semua assert PASS");
+
+// --- deep crawl v2.4: iframe, deepUrls, hidden param, path, postMessage,
+// storage, cookie, field hidden ---
+const deepInv = {
+  url: "https://target.test/level1", queryParams: [], hash: "",
+  forms: [{ index: 0, action: "https://target.test/go", method: "GET",
+    hasPassword: false,
+    fields: [{ name: "redirect", type: "hidden" },
+             { name: "csrf_token", type: "hidden" }] }],
+  orphanInputs: [], linksWithParams: [],
+  frames: [{ src: "https://target.test/level1/frame?query=1",
+    queryParams: ["query"],
+    forms: [{ index: 0, action: "https://target.test/level1/frame",
+      method: "GET", hasPassword: false,
+      fields: [{ name: "query", type: "text" }] }],
+    orphanInputs: [{ name: "fq", id: "fq", type: "text" }] }],
+  deepUrls: [{ href: "https://target.test/search?q=hello",
+    params: ["q"], source: "data-url" }],
+  minedParams: ["debug"], storageKeys: ["name"], cookieNames: ["lang"],
+};
+const deepJobs = U.planInjectJobs(deepInv, "HEMKELXSSABC123");
+const deepKinds = new Set(deepJobs.map((j) => j.kind));
+for (const k of ["hash", "form", "frame", "deepurl", "hidden", "path",
+                 "postmessage", "storage", "cookie"]) {
+  assert.ok(deepKinds.has(k), "deep job kind hilang: " + k);
+}
+const frameJob = deepJobs.find((j) => j.kind === "frame");
+assert.ok(decodeURIComponent(frameJob.url).includes("/level1/frame?query="),
+  "iframe param harus di-inject tanpa paste URL manual");
+assert.ok(deepJobs.some((j) => j.kind === "form" && j.param === "redirect"),
+  "field hidden non-sensitif harus diuji");
+assert.ok(!deepJobs.some((j) => j.param === "csrf_token"),
+  "field csrf hidden tetap dilewati");
+assert.ok(deepJobs.some((j) => j.kind === "hidden" && j.param === "debug"),
+  "hidden param hasil mining harus diuji");
+assert.ok(deepJobs.filter((j) => j.kind === "hidden").length >= 20,
+  "wordlist hidden parameter harus jalan");
+assert.ok(deepJobs.length <= 120, "cap deep jobs");
+// retokenize semua kind deep: payload tidak mengandung token utuh,
+// URL query/path dibangun ulang dengan token job
+for (const job of deepJobs) {
+  const re = U.retokenizeJob(job, "HEMKELXSSZZZ999J7");
+  assert.ok(!re.payload.includes("HEMKELXSSZZZ999J7"));
+  if (["frame", "deepurl", "hidden", "path"].includes(job.kind)) {
+    assert.ok(!decodeURIComponent(re.url).includes("HEMKELXSSABC123"),
+      job.kind + " URL masih token lama: " + re.url);
+  }
+}
+console.log("deep crawl jobs:", deepJobs.length,
+  [...deepKinds].join(","));
