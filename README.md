@@ -1,4 +1,4 @@
-# HEMKEL XSS Hunter v2.4.0
+# HEMKEL XSS Hunter v2.4.1
 
 Scanner XSS context-aware + GUI ala [XSSTRON](https://github.com/RenwaX23/XSSTRON),
 dibangun ulang tanpa Electron usang. Python **stdlib-only**: jalan di
@@ -262,3 +262,26 @@ tanpa paste URL manual (kasus xss-game level1: target hidup di iframe
 
 Batas per halaman GUI: maks 120 job deep inject; backend: maks 160
 target hidden-parameter per scan, tetap tunduk budget request.
+
+## Akurasi popup + payload agresif (v2.4.1)
+
+- Marker auto-inject dibangun via `String.fromCharCode(...)`: payload
+  hanya berisi angka kode karakter, tanpa token/potongannya. Aplikasi
+  yang menormalisasi query (quote/plus dibuang) lalu memantulkannya ke
+  title/search history sebagai teks (kasus Kagi Maps) tidak bisa lagi
+  merekonstruksi token — false positive kelas itu mati. Regresi lab:
+  `/title-normalize` = 0 exec, 0 popup.
+- Window PoC dibuat tersembunyi dan hanya ditampilkan saat dialog
+  alert `HEMKEL-XSS` benar-benar muncul di window itu sendiri (satu
+  eksekusi, alert masih terbuka untuk user). Dialog tidak muncul
+  dalam 9 detik = window ditutup tanpa pernah terlihat.
+- Payload unik agresif baru: `base64-eval`, `base64-img`,
+  `details-ontoggle`, `autofocus-input`, `svg-animate`,
+  `video-onerror`, `math-mxss`, `iframe-srcdoc`, `data-uri-object`.
+  Plan inject diperluas: hash 7 payload, query 7, form 5,
+  frame/deep-URL/mined-hidden dapat varian base64,
+  orphan/postMessage/storage/cookie dapat varian tambahan,
+  cap 160 job/halaman di 3 webview paralel.
+- Teruji Electron: `/title-normalize` 0 exec 0 popup; `/frame-host`
+  3 EXECUTION-CONFIRMED (termasuk payload base64-eval) + 1 window PoC
+  terverifikasi dialog.
