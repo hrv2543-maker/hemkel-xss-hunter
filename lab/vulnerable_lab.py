@@ -57,6 +57,7 @@ class Lab(BaseHTTPRequestHandler):
             <a href="/dom2">dom postMessage</a>
             <a href="/dom3">dom jquery</a>
             <a href="/dom-safe">dom safe (kontrol)</a>
+            <a href="/orphan">input yatim DOM (rentan)</a>
             <a href="/login">login</a>
             <a href="/admin-blind">admin blind (simulasi)</a>
             <a href="/logout">logout (harus di-skip crawler)</a>
@@ -127,6 +128,20 @@ class Lab(BaseHTTPRequestHandler):
         elif p.path == "/dom-safe":
             self._send("""<html><body><div id="out"></div><script>
             document.getElementById('out').textContent = location.hash.slice(1);
+            </script></body></html>""")
+        elif p.path == "/orphan":
+            # input tanpa form + contenteditable: handler JS menulis value
+            # ke innerHTML (DOM XSS dari input field, gaya SPA)
+            self._send("""<html><body><h1>Orphan input</h1>
+            <input type="search" id="q_orphan" name="q_orphan"
+                   placeholder="ketik lalu Enter">
+            <div id="note" contenteditable="true">catatan</div>
+            <div id="out"></div><script>
+            var inp = document.getElementById('q_orphan');
+            function render(){ document.getElementById('out').innerHTML = inp.value; }
+            inp.addEventListener('input', render);
+            inp.addEventListener('change', render);
+            inp.addEventListener('keydown', function(e){ if(e.key==='Enter') render(); });
             </script></body></html>""")
         elif p.path == "/login":
             self._send("""<html><body><h1>Login lab</h1>
